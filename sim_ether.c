@@ -381,6 +381,10 @@
 
 #define MAX(a,b) (((a) > (b)) ? (a) : (b))
 
+#if defined(__APPLE__) && (defined(USE_NETWORK) || defined(USE_SHARED)) && !defined(DONT_USE_VMNET_HELPER)
+#define HAVE_VMNET_HELPER 1
+#endif
+
 /* Internal routine - forward declaration */
 static int _eth_get_system_id (char *buf, size_t buf_size);
 static void eth_get_nic_hw_addr(ETH_DEV* dev, const char *devname, int set_on);
@@ -1014,6 +1018,9 @@ const char *eth_capabilities(void)
 #if defined (HAVE_SLIRP_NETWORK)
      ":NAT"
 #endif
+#if defined (HAVE_VMNET_HELPER)
+     ":VMNET"
+#endif
      ":UDP";
  }
 
@@ -1205,6 +1212,14 @@ if (used < max) {
   }
 #endif
 
+#if defined(HAVE_VMNET_HELPER)
+if (used < max) {
+  sprintf(list[used].name, "%s", "vmnet:hostnic");
+  sprintf(list[used].desc, "%s", "Bridged to a host NIC (macOS vmnet, needs the lemu-vmnet helper)");
+  list[used].eth_api = ETH_API_VMNET;
+  ++used;
+  }
+#endif
 if (used < max) {
   sprintf(list[used].name, "%s", "udp:sourceport:remotehost:remoteport");
   sprintf(list[used].desc, "%s", "Integrated UDP bridge support");
@@ -1925,6 +1940,266 @@ return 0;
 static void
 _eth_callback(u_char* info, const struct pcap_pkthdr* header, const u_char* data);
 
+#if defined(HAVE_VMNET_HELPER)
+#include <spawn.h>
+#include <poll.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <sys/socket.h>
+
+/* vmnet:hostnic (vmnet:en0) puts the simulated NIC on the host's LAN: bridged
+   to that host interface, with its own MAC address, and without root.
+
+   macOS lets only root start a vmnet interface.  LEMU
+   (https://github.com/tenox7/lemu) has a small setuid helper for that,
+   lemu-vmnet, which is installed once in /usr/local/bin.  We start it with
+   one end of a datagram socket pair as its fd 3, send one request and get
+   one reply.  After that each datagram, both ways, is one Ethernet frame.
+   The helper stops when the socket closes. */
+
+#define VMNET_HELPER_PATH       "/usr/local/bin/lemu-vmnet"
+#define VMNET_HELPER_FD         3
+#define VMNET_HELPER_MAGIC      0x4e4d564cu
+#define VMNET_HELPER_VERSION    1
+#define VMNET_HELPER_BRIDGED    1002                    /* VMNET_BRIDGED_MODE */
+#define VMNET_HELPER_LOCKS      "/var/run/lemu-vmnet"
+
+struct vmnet_helper_request {
+  uint32 magic;
+  uint32 version;
+  uint32 mode;
+  uint32 flags;
+  char   ifname[16];                                    /* the host interface */
+  uint8  unused[44];                                    /* for the shared and host modes */
+  };
+
+struct vmnet_helper_reply {
+  uint32 magic;
+  uint32 version;
+  uint32 status;                                        /* 0: the interface runs */
+  char   message[256];                                  /* else: why not */
+  uint32 vmnet_status;
+  uint32 mtu;
+  uint32 max_packet_size;
+  uint32 euid;
+  };
+
+/* The helper stops when its socket closes: give it 2 seconds, then kill it */
+static void _eth_vmnet_reap (pid_t pid)
+{
+int i, status;
+
+for (i = 0; i < 200; i++) {
+  pid_t r = waitpid (pid, &status, WNOHANG);
+
+  if ((r == pid) || ((r < 0) && (errno != EINTR)))
+    return;
+  sim_os_ms_sleep (10);
+  }
+kill (pid, SIGKILL);
+while ((waitpid (pid, &status, 0) < 0) && (errno == EINTR))
+  ;
+}
+
+static t_stat _eth_vmnet_open (const char *ifname, void **handle, SOCKET *fd_handle, char errbuf[PCAP_ERRBUF_SIZE])
+{
+char *const argv[] = {(char *)"lemu-vmnet", (char *)"--qemu", NULL};
+char *const envp[] = {NULL};
+struct vmnet_helper_request req;
+struct vmnet_helper_reply rep;
+posix_spawn_file_actions_t fa;
+posix_spawnattr_t attr;
+sigset_t none, dflt;
+struct pollfd pfd;
+int sv[2], err, r;
+int one = 1, sndbuf = 128 * 1024, rcvbuf = 1024 * 1024; /* the defaults hold one or two frames */
+ssize_t n;
+pid_t pid;
+
+if ((ifname[0] == '\0') || (strlen (ifname) >= sizeof (req.ifname)) || !strcmp (ifname, "hostnic")) {
+  snprintf (errbuf, PCAP_ERRBUF_SIZE, "vmnet: name the host interface to bridge to (i.e. vmnet:en0)");
+  return SCPE_OPENERR;
+  }
+if (access (VMNET_HELPER_PATH, X_OK)) {
+  snprintf (errbuf, PCAP_ERRBUF_SIZE, "vmnet needs LEMU's lemu-vmnet helper, setuid root: %s: %s%s",
+            VMNET_HELPER_PATH, strerror (errno), (errno == EACCES) ? " (only group admin may run it)" : "");
+  return SCPE_OPENERR;
+  }
+if (socketpair (AF_UNIX, SOCK_DGRAM, 0, sv) < 0) {
+  snprintf (errbuf, PCAP_ERRBUF_SIZE, "vmnet: socketpair: %s", strerror (errno));
+  return SCPE_OPENERR;
+  }
+fcntl (sv[0], F_SETFD, FD_CLOEXEC);
+fcntl (sv[1], F_SETFD, FD_CLOEXEC);
+setsockopt (sv[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof (one));
+setsockopt (sv[0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof (sndbuf));
+while ((setsockopt (sv[0], SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof (rcvbuf)) < 0) && (rcvbuf > 256 * 1024))
+  rcvbuf /= 2;
+
+/* The helper gets the socket as fd 3, our stderr, and nothing else */
+posix_spawn_file_actions_init (&fa);
+posix_spawn_file_actions_addopen (&fa, 0, "/dev/null", O_RDONLY, 0);
+posix_spawn_file_actions_addopen (&fa, 1, "/dev/null", O_WRONLY, 0);
+if (fcntl (2, F_GETFD) >= 0)
+  posix_spawn_file_actions_addinherit_np (&fa, 2);
+else
+  posix_spawn_file_actions_addopen (&fa, 2, "/dev/null", O_WRONLY, 0);
+if (sv[1] == VMNET_HELPER_FD)
+  posix_spawn_file_actions_addinherit_np (&fa, sv[1]);
+else
+  posix_spawn_file_actions_adddup2 (&fa, sv[1], VMNET_HELPER_FD);
+posix_spawnattr_init (&attr);
+sigemptyset (&none);
+sigfillset (&dflt);
+sigdelset (&dflt, SIGKILL);
+sigdelset (&dflt, SIGSTOP);
+posix_spawnattr_setsigmask (&attr, &none);
+posix_spawnattr_setsigdefault (&attr, &dflt);
+posix_spawnattr_setpgroup (&attr, 0);                   /* ^C at the sim> prompt is not for it */
+posix_spawnattr_setflags (&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK |
+                                 POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP);
+err = posix_spawn (&pid, VMNET_HELPER_PATH, &fa, &attr, argv, envp);
+posix_spawnattr_destroy (&attr);
+posix_spawn_file_actions_destroy (&fa);
+close (sv[1]);
+if (err) {
+  snprintf (errbuf, PCAP_ERRBUF_SIZE, "vmnet: cannot run %s: %s%s", VMNET_HELPER_PATH, strerror (err),
+            (err == EACCES) ? " (only group admin may run it)" : "");
+  close (sv[0]);
+  return SCPE_OPENERR;
+  }
+
+memset (&req, 0, sizeof (req));
+req.magic = VMNET_HELPER_MAGIC;
+req.version = VMNET_HELPER_VERSION;
+req.mode = VMNET_HELPER_BRIDGED;
+strlcpy (req.ifname, ifname, sizeof (req.ifname));
+if (send (sv[0], &req, sizeof (req), 0) != sizeof (req)) {
+  snprintf (errbuf, PCAP_ERRBUF_SIZE, "vmnet: cannot talk to %s: %s", VMNET_HELPER_PATH, strerror (errno));
+  goto fail;
+  }
+pfd.fd = sv[0];
+pfd.events = POLLIN;
+do
+  r = poll (&pfd, 1, 30 * 1000);
+while ((r < 0) && (errno == EINTR));
+memset (&rep, 0, sizeof (rep));
+n = (r > 0) ? recv (sv[0], &rep, sizeof (rep), 0) : -1;
+if ((n < (ssize_t)offsetof (struct vmnet_helper_reply, vmnet_status)) || (rep.magic != VMNET_HELPER_MAGIC)) {
+  snprintf (errbuf, PCAP_ERRBUF_SIZE, "vmnet: %s gave no answer; run it without arguments to see why", VMNET_HELPER_PATH);
+  goto fail;
+  }
+rep.message[sizeof (rep.message) - 1] = '\0';
+if (rep.status != 0) {                                  /* it says why, the version case included */
+  snprintf (errbuf, PCAP_ERRBUF_SIZE, "vmnet: %s", rep.message);
+  goto fail;
+  }
+if ((n != sizeof (rep)) || (rep.version != VMNET_HELPER_VERSION) || (rep.max_packet_size == 0)) {
+  snprintf (errbuf, PCAP_ERRBUF_SIZE, "vmnet: %s speaks another version of its protocol", VMNET_HELPER_PATH);
+  goto fail;
+  }
+fcntl (sv[0], F_SETFL, fcntl (sv[0], F_GETFL) | O_NONBLOCK);
+*fd_handle = sv[0];
+*handle = (void *)(intptr_t)pid;                        /* also the flag for: open */
+return SCPE_OK;
+
+fail:
+close (sv[0]);
+_eth_vmnet_reap (pid);
+return SCPE_OPENERR;
+}
+
+/* A frame from the helper: 1, nothing there: 0, the helper is gone: -1 */
+static int _eth_vmnet_read (ETH_DEV *dev, SOCKET fd)
+{
+struct pcap_pkthdr header;
+u_char buf[ETH_MAX_JUMBO_FRAME];
+ssize_t len;
+
+do
+  len = recv (fd, buf, sizeof (buf), 0);
+while ((len < 0) && (errno == EINTR));
+if (len > 0) {
+  memset (&header, 0, sizeof (header));
+  header.caplen = header.len = (uint32)len;
+  _eth_callback ((u_char *)dev, &header, buf);
+  return 1;
+  }
+if ((len < 0) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
+  return 0;
+if (len == 0)
+  errno = ECONNRESET;
+return -1;
+}
+
+/* A frame to the helper.  When the helper is behind, the frame is lost, as on a busy LAN */
+static int _eth_vmnet_write (SOCKET fd, const uint8 *msg, size_t len)
+{
+ssize_t n;
+
+do
+  n = send (fd, msg, len, 0);
+while ((n < 0) && (errno == EINTR));
+return ((n == (ssize_t)len) || ((n < 0) && ((errno == ENOBUFS) || (errno == EAGAIN)))) ? 0 : -1;
+}
+
+/* Two VMs with one MAC address on one LAN break each other's network, and
+   a copy of a VM started with the VM's own command file does just that.
+   So, like LEMU, we lock a file named after the MAC address: a second VM
+   with the same address (a SIMH one or a LEMU one) does not attach. */
+static t_stat _eth_vmnet_claim_mac (ETH_DEV *dev, const ETH_MAC mac)
+{
+struct flock fl;
+struct stat st;
+char path[64], mac_string[32];
+int fd;
+
+if (dev->vmnet_mac_lock)
+  return SCPE_OK;
+eth_mac_fmt (mac, mac_string);
+snprintf (path, sizeof (path), "%s/bridged-%02x%02x%02x%02x%02x%02x", VMNET_HELPER_LOCKS,
+          mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+fd = open (path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+if (fd >= 0)
+  (void)fchmod (fd, 0666);                              /* every user's VMs lock the same file */
+else
+  if (errno == EEXIST)
+    fd = open (path, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+/* never touch what someone else put there, such as a hard link */
+if ((fd < 0) || (fstat (fd, &st) < 0) || !S_ISREG (st.st_mode) || (st.st_nlink != 1)) {
+  sim_messagef (SCPE_OK, "vmnet: cannot check whether MAC address %s is in use: %s: %s\n", mac_string, path,
+                (fd < 0) ? strerror (errno) : "not a plain file");
+  if (fd >= 0)
+    close (fd);
+  return SCPE_OK;
+  }
+memset (&fl, 0, sizeof (fl));
+fl.l_type = F_WRLCK;
+fl.l_whence = SEEK_SET;
+if (fcntl (fd, F_SETLK, &fl) < 0) {
+  int err = errno;
+
+  if ((err != EAGAIN) && (err != EACCES)) {
+    sim_messagef (SCPE_OK, "vmnet: cannot check whether MAC address %s is in use: %s: %s\n", mac_string, path, strerror (err));
+    close (fd);
+    return SCPE_OK;
+    }
+  fl.l_type = F_WRLCK;
+  if ((fcntl (fd, F_GETLK, &fl) < 0) || (fl.l_type == F_UNLCK))
+    fl.l_pid = 0;
+  close (fd);
+  return sim_messagef (SCPE_OPENERR, "vmnet: MAC address %s is already in use by another VM (pid %d).\n"
+                                     "Two VMs with one MAC address break each other's network: give this one its own.\n",
+                                     mac_string, (int)fl.l_pid);
+  }
+dev->vmnet_mac_lock = fd + 1;
+return SCPE_OK;
+}
+#endif /* defined(HAVE_VMNET_HELPER) */
+
 static t_stat
 _eth_write(ETH_DEV* dev, ETH_PACK* packet, ETH_PCALLBACK routine);
 
@@ -1968,6 +2243,7 @@ switch (dev->eth_api) {
   case ETH_API_VDE:
   case ETH_API_UDP:
   case ETH_API_NAT:
+  case ETH_API_VMNET:
     do_select = 1;
     select_fd = dev->fd_handle;
     break;
@@ -2074,6 +2350,11 @@ while (dev->handle) {
         status = 1;
         break;
 #endif /* HAVE_SLIRP_NETWORK */
+#if defined(HAVE_VMNET_HELPER)
+      case ETH_API_VMNET:
+        status = _eth_vmnet_read (dev, select_fd);
+        break;
+#endif
       case ETH_API_UDP:
         if (1) {
           struct pcap_pkthdr header;
@@ -2401,6 +2682,19 @@ else { /* !tap: */
 #endif /* defined(HAVE_SLIRP_NETWORK) */
       }
     else { /* not nat: */
+      if (0 == strncmp("vmnet:", savname, 6)) {
+#if defined(HAVE_VMNET_HELPER)
+        const char *devname = savname + 6;
+
+        while (isspace(*devname))
+          ++devname;
+        if (SCPE_OK == _eth_vmnet_open (devname, handle, fd_handle, errbuf))
+          *eth_api = ETH_API_VMNET;
+#else
+        strlcpy(errbuf, "No support for vmnet: network devices", PCAP_ERRBUF_SIZE);
+#endif
+        }
+      else
       if (0 == strncmp("udp:", savname, 4)) {
         char localport[CBUFSIZE], host[CBUFSIZE], port[CBUFSIZE];
         char hostport[2*CBUFSIZE];
@@ -2655,6 +2949,12 @@ switch (eth_api) {
     sim_slirp_close((SLIRP*)pcap);
     break;
 #endif
+#if defined(HAVE_VMNET_HELPER)
+  case ETH_API_VMNET:
+    close(pcap_fd);
+    _eth_vmnet_reap ((pid_t)(intptr_t)pcap);
+    break;
+#endif
   case ETH_API_UDP:
     sim_close_sock(pcap_fd);
     break;
@@ -2676,6 +2976,10 @@ pcap = (pcap_t *)dev->handle;
 dev->handle = NULL;
 dev->fd_handle = 0;
 dev->have_host_nic_phy_addr = 0;
+if (dev->vmnet_mac_lock) {                  /* another VM may have the MAC address now */
+  close (dev->vmnet_mac_lock - 1);
+  dev->vmnet_mac_lock = 0;
+  }
 
 #if defined (USE_READER_THREAD)
 pthread_join (dev->reader_thread, NULL);
@@ -2754,6 +3058,14 @@ fprintf (st, "    eth4   udp:sourceport:remotehost:remoteport (Integrated UDP br
 fprintf (st, "   sim> ATTACH %s eth0\n\n", dptr->name);
 fprintf (st, "or equivalently:\n\n");
 fprintf (st, "   sim> ATTACH %s en0\n\n", dptr->name);
+#if defined(HAVE_VMNET_HELPER)
+fprintf (st, "On macOS, without root and without a BPF device:\n\n");
+fprintf (st, "   sim> ATTACH %s vmnet:en0\n\n", dptr->name);
+fprintf (st, "puts %s on the LAN of the host interface en0 (a vmnet bridge), with its own\n", dptr->name);
+fprintf (st, "MAC address.  The host and the simulator can talk to each other.  It needs\n");
+fprintf (st, "the setuid helper lemu-vmnet of LEMU (https://github.com/tenox7/lemu) in\n");
+fprintf (st, "/usr/local/bin.  A second simulator with the same MAC address does not attach.\n\n");
+#endif
 #if defined(HAVE_SLIRP_NETWORK)
 sim_slirp_attach_help (st, dptr, uptr, flag, cptr);
 #endif
@@ -2918,6 +3230,14 @@ t_stat eth_check_address_conflict (ETH_DEV* dev, const ETH_MAC mac)
 char mac_string[32];
 
 eth_mac_fmt(mac, mac_string);
+#if defined(HAVE_VMNET_HELPER)
+if (dev->eth_api == ETH_API_VMNET) {
+  t_stat r = _eth_vmnet_claim_mac (dev, mac);
+
+  if (r != SCPE_OK)
+    return r;
+  }
+#endif
 if (0 == eth_mac_cmp (mac, dev->host_nic_phy_hw_addr))
     return sim_messagef (SCPE_OK, "Sharing the host NIC MAC address %s may cause unexpected behavior\n", mac_string);
 return eth_check_address_conflict_ex (dev, mac, NULL, FALSE);
@@ -2966,6 +3286,9 @@ switch (dev->eth_api) {
       break;
   case ETH_API_NAT:
       netname = "nat";
+      break;
+  case ETH_API_VMNET:
+      netname = "vmnet";
       break;
   }
 sprintf(msg, "%s(%s): ", where, netname);
@@ -3094,6 +3417,11 @@ if ((packet->len >= ETH_MIN_PACKET) && (packet->len <= ETH_MAX_PACKET)) {
         status = 0;
       else
         status = 1;
+      break;
+#endif
+#if defined(HAVE_VMNET_HELPER)
+    case ETH_API_VMNET:
+      status = _eth_vmnet_write (dev->fd_handle, packet->msg, packet->len);
       break;
 #endif
     case ETH_API_UDP:
@@ -3715,6 +4043,7 @@ switch (dev->eth_api) {
   case ETH_API_VDE:
   case ETH_API_UDP:
   case ETH_API_NAT:
+  case ETH_API_VMNET:
     bpf_used = 0;
     to_me = 0;
     eth_packet_trace (dev, data, header->len, "received");
@@ -3911,6 +4240,11 @@ do {
         }
       break;
 #endif /* HAVE_VDE_NETWORK */
+#if defined(HAVE_VMNET_HELPER)
+    case ETH_API_VMNET:
+      status = _eth_vmnet_read (dev, dev->fd_handle);
+      break;
+#endif
     case ETH_API_UDP:
       if (1) {
         struct pcap_pkthdr header;
@@ -4413,6 +4747,7 @@ for (eth_num=0; eth_num<eth_device_count; eth_num++) {
   if ((0 == memcmp (eth_list[eth_num].name, "nat:", 4)) ||
       (0 == memcmp (eth_list[eth_num].name, "tap:", 4)) ||
       (0 == memcmp (eth_list[eth_num].name, "vde:", 4)) ||
+      (0 == memcmp (eth_list[eth_num].name, "vmnet:", 6)) ||
       (0 == memcmp (eth_list[eth_num].name, "udp:", 4)))
       continue;
   eth_name[sizeof (eth_name)-1] = '\0';

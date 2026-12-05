@@ -265,6 +265,8 @@ struct eth_device {
 #define ETH_API_VDE  3                                  /* VDE API in use */
 #define ETH_API_UDP  4                                  /* UDP API in use */
 #define ETH_API_NAT  5                                  /* NAT (SLiRP) API in use */
+#define ETH_API_VMNET 6                                 /* macOS vmnet, by the lemu-vmnet helper */
+  int           vmnet_mac_lock;                         /* vmnet: fd + 1 of the lock on the MAC address */
   ETH_PCALLBACK read_callback;                          /* read callback function */
   ETH_PCALLBACK write_callback;                         /* write callback function */
   ETH_PACK*     read_packet;                            /* read packet */
