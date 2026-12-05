@@ -1079,7 +1079,10 @@ fprintf (st, "                format tape image.\n\n");
 fprintf (st, "Notes:  ANSI-VMS, ANSI-RT11, ANSI-RSTS, ANSI-RSX11, ANSI-VAR formats allows\n");
 fprintf (st, "        one or several files to be presented to as a read only ANSI Level 3\n");
 fprintf (st, "        labeled tape with file labels that make each individual file\n");
-fprintf (st, "        accessible directly as files on the tape.\n\n");
+fprintf (st, "        accessible directly as files on the tape.\n");
+fprintf (st, "        ANSI-VMS writes a VMS BACKUP save set with the save set's own block\n");
+fprintf (st, "        size, as BACKUP does: BACKUP and VMSINSTAL read it from the tape, and\n");
+fprintf (st, "        COPY makes a good save set file from it.\n\n");
 fprintf (st, "        FIXED format will present the contents of a file (text or binary) as\n");
 fprintf (st, "        fixed sized records/blocks with ascii text data optionally converted\n");
 fprintf (st, "        to EBCDIC.\n\n");
@@ -4909,12 +4912,36 @@ memory_tape_add_block (tape, (uint8 *)&tape->vol1, sizeof (tape->vol1));
 return tape;
 }
 
+/* A VMS BACKUP save set is a sequence of blocks of one size.  Each starts
+   with a block header: its own size (256) in the first word, the operating
+   system (1024: VMS) in the second, and the block size at offset 40.
+   Returns the block size, or 0 when the file is not a save set */
+
+static size_t ansi_backup_saveset_block_size (FILE *f)
+{
+uint8 hdr[256];
+size_t block_size;
+
+rewind (f);
+if (fread (hdr, 1, sizeof (hdr), f) != sizeof (hdr))
+    block_size = 0;
+else
+    block_size = hdr[40] | (hdr[41] << 8) | (hdr[42] << 16) | ((size_t)hdr[43] << 24);
+rewind (f);
+if ((hdr[0] != 0) || (hdr[1] != 1) ||                   /* header size: 256 */
+    (hdr[2] != 0) || (hdr[3] != 4) ||                   /* operating system: VMS */
+    (block_size < 2048) || (block_size > 65535) || (block_size % 512))
+    return 0;
+return block_size;
+}
+
 static int ansi_add_file_to_tape (MEMORY_TAPE *tape, const char *filename)
 {
 FILE *f;
 struct ansi_tape_parameters *ansi = &ansi_args[tape->ansi_type];
 uint8 *block = NULL;
 size_t rms_record_size, max_record_size;
+size_t block_size = tape->block_size;
 t_bool lf_line_endings, crlf_line_endings;
 char file_sequence[5];
 int block_count = 0;
@@ -4937,6 +4964,15 @@ if (!lf_line_endings && !crlf_line_endings) {           /* Binary File? */
         return TRUE;
         }
     max_record_size = rms_record_size;
+    if (tape->ansi_type == MTAT_F_VMS) {
+        size_t saveset_block_size = ansi_backup_saveset_block_size (f);
+
+        /* A VMS BACKUP save set goes to tape as BACKUP writes it: one record
+           in one tape block for each save set block.  BACKUP and VMSINSTAL
+           then read it from the tape, and a copy to disk is a good save set */
+        if (saveset_block_size != 0)
+            block_size = max_record_size = rms_record_size = saveset_block_size;
+        }
     }
 else {                                                  /* Text file */
     if (ansi->fixed_text) {
@@ -4964,7 +5000,7 @@ else {                                                  /* Text file */
         }
     }
 /* max_record_size must be no greater than the block size */
-if (max_record_size > tape->block_size) {
+if (max_record_size > block_size) {
     sim_messagef (SCPE_ARG, "%s file: %s requires a minimum block size of %d\n",
                             (lf_line_endings || crlf_line_endings) ? "Text" : "Binary", filename, (int)max_record_size);
     fclose (f);
@@ -4973,7 +5009,7 @@ if (max_record_size > tape->block_size) {
 ansi_make_HDR1 (&hdr1, &tape->vol1, &hdr4, filename, tape->ansi_type);
 sprintf (file_sequence, "%04d", 1 + tape->file_count);
 memcpy (hdr1.file_sequence, file_sequence, sizeof (hdr1.file_sequence));
-ansi_make_HDR2 (&hdr2, !lf_line_endings && !crlf_line_endings, tape->block_size, max_record_size, tape->ansi_type);
+ansi_make_HDR2 (&hdr2, !lf_line_endings && !crlf_line_endings, block_size, max_record_size, tape->ansi_type);
 
 if (!(ansi->nohdr3)) {               /* Need HDR3? */
     char size[5];
@@ -4997,19 +5033,19 @@ if ((0 != memcmp (hdr4.extra_name_used, "00", 2)) && !(ansi->nohdr3) && !(ansi->
     memory_tape_add_block (tape, (uint8 *)&hdr4, sizeof (hdr4));
 memory_tape_add_block (tape, NULL, 0);        /* Tape Mark */
 rewind (f);
-block = (uint8 *)calloc (tape->block_size, 1);
+block = (uint8 *)calloc (block_size, 1);
 while (!feof (f) && !error) {
-    size_t data_read = tape->block_size;
+    size_t data_read = block_size;
 
     if (lf_line_endings || crlf_line_endings)           /* Text file? */
-        ansi_fill_text_buffer (f, (char *)block, tape->block_size,
+        ansi_fill_text_buffer (f, (char *)block, block_size,
                                crlf_line_endings ? ansi->skip_crlf_line_endings : ansi->skip_lf_line_endings,
                                ansi->fixed_text);
 
     else {                                              /* Binary file */
         size_t runt = 0;
 
-        data_read = fread (block, 1, tape->block_size, f);
+        data_read = fread (block, 1, block_size, f);
         if (max_record_size > 0)                /* always will be true but Xcode thinks otherwise */
             runt = data_read % max_record_size; /* data_read (=0) % anypositivenumber == 0 */
         /* Pad short records with zeros */
