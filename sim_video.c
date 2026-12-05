@@ -32,6 +32,7 @@
 #endif
 #include "sim_video.h"
 #include "scp.h"
+#include "sim_mcp.h"
 
 int vid_active = 0;
 int32 vid_cursor_x;
@@ -900,6 +901,9 @@ uint32 *vid_data;
 
 sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "vid_draw(%d, %d, %d, %d)\n", x, y, w, h);
 
+if (vptr == &vid_first)                                 /* the MCP server keeps its own picture */
+    sim_mcp_draw (vptr->vid_width, vptr->vid_height, x, y, w, h, buf);
+
 SDL_LockMutex (vptr->vid_draw_mutex);                         /* Synchronize to check region dimensions */
 last = vptr->vid_dst_last;
 if (last                               &&               /* As yet unprocessed draw rectangle? */
@@ -994,6 +998,8 @@ void vid_set_cursor_position_window (VID_DISPLAY *vptr, int32 x, int32 y)
 int32 x_delta = vid_cursor_x - x;
 int32 y_delta = vid_cursor_y - y;
 
+if (vptr == &vid_first)
+    sim_mcp_pointer (x, y, 1);
 if (vptr->vid_flags & SIM_VID_INPUTCAPTURED)
     return;
 
@@ -2794,7 +2800,75 @@ vid_beep_event ();
 SDL_Delay (vid_beep_duration + 100);/* Wait for sound to finish */
 }
 
+#if defined(USE_SIM_MCP)
+/* Input from the MCP server: the same queues the window's own keys and
+   mouse fill, whether the window has the focus or not */
+
+int vid_mcp_active (void)
+{
+return vid_active && vid_first.vid_ready && (vid_key_events.sem != NULL);
+}
+
+int vid_mcp_key (unsigned int key, int down)
+{
+SIM_KEY_EVENT ev;
+int ok = 0;
+
+if (!vid_mcp_active ())
+    return 0;
+if (SDL_SemWait (vid_key_events.sem) == 0) {
+    if (vid_key_events.count < MAX_EVENTS) {
+        ev.key = key;
+        ev.state = down ? SIM_KEYPRESS_DOWN : SIM_KEYPRESS_UP;
+        ev.dev = vid_first.vid_dev;
+        ev.vptr = &vid_first;
+        vid_key_events.events[vid_key_events.tail++] = ev;
+        vid_key_events.count++;
+        if (vid_key_events.tail == MAX_EVENTS)
+            vid_key_events.tail = 0;
+        ok = 1;
+        }
+    SDL_SemPost (vid_key_events.sem);
+    }
+return ok;
+}
+
+int vid_mcp_mouse (int dx, int dy, int b1, int b2, int b3)
+{
+SIM_MOUSE_EVENT ev;
+int ok = 0;
+
+if (!vid_mcp_active ())
+    return 0;
+if (SDL_SemWait (vid_mouse_events.sem) == 0) {
+    if (vid_mouse_events.count < MAX_EVENTS) {
+        ev.dev = vid_first.vid_dev;
+        ev.vptr = &vid_first;
+        ev.x_rel = dx;
+        ev.y_rel = dy;
+        ev.x_pos = vid_cursor_x + dx;
+        ev.y_pos = vid_cursor_y + dy;
+        ev.b1_state = vid_mouse_b1 = b1 ? TRUE : FALSE;
+        ev.b2_state = vid_mouse_b2 = b2 ? TRUE : FALSE;
+        ev.b3_state = vid_mouse_b3 = b3 ? TRUE : FALSE;
+        vid_mouse_events.events[vid_mouse_events.tail++] = ev;
+        vid_mouse_events.count++;
+        if (vid_mouse_events.tail == MAX_EVENTS)
+            vid_mouse_events.tail = 0;
+        ok = 1;
+        }
+    SDL_SemPost (vid_mouse_events.sem);
+    }
+return ok;
+}
+#endif /* defined(USE_SIM_MCP) */
+
 #else /* !(defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL)) */
+#if defined(USE_SIM_MCP)
+int vid_mcp_active (void) { return 0; }
+int vid_mcp_key (unsigned int key, int down) { return 0; }
+int vid_mcp_mouse (int dx, int dy, int b1, int b2, int b3) { return 0; }
+#endif
 /* Non-implemented versions */
 
 t_stat vid_open (DEVICE *dptr, const char *title, uint32 width, uint32 height, int flags)

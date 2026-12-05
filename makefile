@@ -1462,6 +1462,27 @@ SIM = ${SIMHD}/scp.c ${SIMHD}/sim_console.c ${SIMHD}/sim_fio.c \
 	${SIMHD}/sim_serial.c ${SIMHD}/sim_video.c ${SIMHD}/sim_imd.c \
 	${SIMHD}/sim_card.c
 
+#
+# The MCP server (mcp/README.md): each simulator serves MCP on a private
+# Unix socket, and BIN/simh-mcp is the MCP server an agent starts, which
+# passes the tool calls on.  Unix hosts with zlib and pthreads; MCP=0 builds
+# without it.
+#
+MCPD = ${SIMHD}/mcp
+ifeq (${WIN32},)
+  ifneq (0,${MCP})
+    ifneq (,$(and $(findstring -DHAVE_ZLIB,${OS_CCDEFS}),$(findstring pthread,${OS_CCDEFS} ${OS_LDFLAGS})))
+      MCP_COMMON = ${MCPD}/json.c ${MCPD}/schemas.c ${MCPD}/common.c
+      MCP_DEPS = ${MCPD}/schema_data.h ${MCPD}/mcp.h ${MCPD}/machine.h ${MCPD}/json.h ${SIMHD}/sim_mcp.h
+      SIM += ${MCPD}/server.c ${MCPD}/tools.c ${MCPD}/keys.c ${MCPD}/png.c \
+	${MCPD}/machine.c ${MCP_COMMON}
+      CC += -DUSE_SIM_MCP -I ${MCPD}
+      SIMH_MCP = ${BIN}simh-mcp${EXE}
+      $(info using the MCP server: ${MCPD}, bridge ${SIMH_MCP})
+    endif
+  endif
+endif
+
 DISPLAYD = ${SIMHD}/display
 
 SCSI = ${SIMHD}/sim_scsi.c
@@ -2260,6 +2281,19 @@ all : ${ALL}
 EXPERIMENTAL = alpha pdq3 sage
 
 experimental : ${EXPERIMENTAL}
+
+${MCPD}/schema_data.h : ${MCPD}/tools.json ${MCPD}/instructions.txt ${MCPD}/embed.sh
+	sh ${MCPD}/embed.sh > $@
+
+# schemas.c holds schema_data.h: the simulators depend on the sources only, so it must look newer
+${MCPD}/schemas.c : ${MCPD}/schema_data.h
+	touch $@
+
+simh-mcp : ${BIN}simh-mcp${EXE}
+
+${BIN}simh-mcp${EXE} : ${MCPD}/bridge.c ${MCP_COMMON} ${MCP_DEPS}
+	${MKDIRBIN}
+	${GCC} ${CFLAGS_G} ${CFLAGS_O} -I ${MCPD} ${MCPD}/bridge.c ${MCP_COMMON} -o $@
 
 clean :
 ifeq (${WIN32},)

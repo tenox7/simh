@@ -233,6 +233,7 @@
 #include "sim_card.h"
 #include "sim_serial.h"
 #include "sim_video.h"
+#include "sim_mcp.h"
 #include "sim_sock.h"
 #include "sim_frontpanel.h"
 #include "sim_printf_fmts.h"
@@ -572,6 +573,9 @@ t_stat step_svc (UNIT *ptr);
 t_stat runlimit_svc (UNIT *ptr);
 t_stat expect_svc (UNIT *ptr);
 t_stat flush_svc (UNIT *ptr);
+#if defined(USE_SIM_MCP)
+t_stat mcp_svc (UNIT *ptr);
+#endif
 t_stat shift_args (char *do_arg[], size_t arg_count);
 t_stat set_on (int32 flag, CONST char *cptr);
 t_stat set_verify (int32 flag, CONST char *cptr);
@@ -761,6 +765,23 @@ DEVICE sim_flush_dev = {
     NULL, DEV_NOSAVE, 0,
     NULL, NULL, NULL, NULL, NULL, NULL,
     sim_int_flush_description};
+
+#if defined(USE_SIM_MCP)
+/* The MCP server's 60 Hz tick, in the simulator's thread (see sim_mcp.h) */
+#define SIM_MCP_TICK_USECS 16667
+static const char *sim_int_mcp_description (DEVICE *dptr)
+{
+return "MCP server tick";
+}
+static UNIT sim_mcp_unit = { UDATA (&mcp_svc, UNIT_IDLE, 0) };
+DEVICE sim_mcp_dev = {
+    "INT-MCP", &sim_mcp_unit, NULL, NULL,
+    1, 0, 0, 0, 0, 0,
+    NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL, DEV_NOSAVE, 0,
+    NULL, NULL, NULL, NULL, NULL, NULL,
+    sim_int_mcp_description};
+#endif
 
 #if defined USE_INT64
 static const char *sim_si64 = "64b data";
@@ -2868,6 +2889,9 @@ sim_register_internal_device (&sim_expect_dev);
 sim_register_internal_device (&sim_step_dev);
 sim_register_internal_device (&sim_flush_dev);
 sim_register_internal_device (&sim_runlimit_dev);
+#if defined(USE_SIM_MCP)
+sim_register_internal_device (&sim_mcp_dev);
+#endif
 
 if ((stat = sim_ttinit ()) != SCPE_OK) {
     fprintf (stderr, "Fatal terminal initialization error\n%s\n",
@@ -2935,6 +2959,7 @@ setenv ("SIM_REGEX_TYPE", "PCRE", 1);                   /* Publish regex type */
 setenv ("SIM_REGEX_TYPE", "PCRE2", 1);
 #endif
 sim_argv = argv;
+sim_mcp_init (sim_name);                                /* the MCP server, unless it is off */
 
 if (sim_switches & SWMASK ('T'))                        /* Command Line -T switch */
     stat = test_lib_cmd (0, "ALL");                     /* run library unit tests */
@@ -2988,6 +3013,7 @@ if (SCPE_BARE_STATUS(stat) != SCPE_EXIT)
 
 cleanup_and_exit:
 
+sim_mcp_done ();                                        /* the MCP server goes */
 detach_all (0, TRUE);                                   /* close files */
 sim_set_deboff (0, NULL);                               /* close debug */
 sim_set_logoff (0, NULL);                               /* close log */
@@ -9151,6 +9177,64 @@ sim_flush_buffered_files ();
 return SCPE_OK;
 }
 
+#if defined(USE_SIM_MCP)
+t_stat
+mcp_svc (UNIT *uptr)
+{
+sim_activate_after (uptr, SIM_MCP_TICK_USECS);
+return sim_mcp_tick () ? SCPE_REMOTE : SCPE_OK;         /* SCPE_REMOTE: sim_instr returns to run_cmd */
+}
+
+/* BOOT <dev> for the MCP server, while run_cmd waits in sim_mcp_stopped():
+   the same reset and boot as the BOOT command, without a new RUN */
+
+int sim_mcp_boot (const char *devname, char *msg, int msglen)
+{
+DEVICE *dptr;
+UNIT *uptr;
+t_stat r;
+
+dptr = find_unit (devname, &uptr);
+if ((dptr == NULL) || (uptr == NULL) || (dptr->boot == NULL)) {
+    snprintf (msg, msglen, "%s can't boot", devname);
+    return 0;
+    }
+if ((uptr->flags & UNIT_ATTABLE) && !(uptr->flags & UNIT_ATT)) {
+    snprintf (msg, msglen, "%s has no file attached", sim_uname (uptr));
+    return 0;
+    }
+sim_stop_timer_services ();
+r = sim_run_boot_prep (RU_BOOT);
+if (r == SCPE_OK)
+    r = dptr->boot ((int32) (uptr - dptr->units), dptr);
+sim_activate_after (&sim_flush_unit, sim_flush_interval * 1000000);
+sim_activate_after (&sim_mcp_unit, SIM_MCP_TICK_USECS);
+sim_throt_sched ();
+sim_start_timer_services ();
+if (r != SCPE_OK) {
+    snprintf (msg, msglen, "boot %s: %s", devname, sim_error_text (r));
+    return 0;
+    }
+return 1;
+}
+
+int sim_mcp_in_scp = 0;
+
+int sim_mcp_is_run_cmd (const char *name)
+{
+CTAB *cmdp = find_cmd (name);
+
+return (cmdp != NULL) && ((cmdp->action == &run_cmd) || (cmdp->message == &run_cmd_message));
+}
+
+int sim_mcp_is_exit_cmd (const char *name)
+{
+CTAB *cmdp = find_cmd (name);
+
+return (cmdp != NULL) && (cmdp->action == &exit_cmd);
+}
+#endif
+
 
 /* Run, go, boot, cont, step, next commands
 
@@ -9180,6 +9264,10 @@ t_stat r;
 DEVICE *dptr;
 UNIT *uptr;
 
+#if defined(USE_SIM_MCP)
+if (sim_mcp_in_scp)                                     /* in an MCP scp command: a RUN is under way */
+    return sim_messagef (SCPE_NOFNC, "The simulation runs already: use the MCP tool vm-power (reset boots again)\n");
+#endif
 if (sim_runlimit_enabled &&                             /* If the run limit has been hit? */
     (!sim_is_active (&sim_runlimit_unit))) {
     sim_messagef (SCPE_RUNTIME, "Execution limit exceeded, can't proceed.  Exiting...\n");
@@ -9359,6 +9447,10 @@ if (sim_log)                                            /* flush log if enabled 
     fflush (sim_log);
 sim_throt_sched ();                                     /* set throttle */
 sim_start_timer_services ();                            /* enable wall clock timing */
+#if defined(USE_SIM_MCP)
+sim_activate_after (&sim_mcp_unit, SIM_MCP_TICK_USECS); /* the MCP server's tick */
+sim_mcp_run (1);
+#endif
 
 do {
     t_addr *addrs;
@@ -9367,6 +9459,15 @@ do {
         r = sim_instr();
         if (r != SCPE_REMOTE)
             break;
+#if defined(USE_SIM_MCP)
+        i = sim_mcp_stopped ();                         /* the MCP server asked for the stop? */
+        if (i == SIM_MCP_RESUME)
+            continue;                                   /* its work is done */
+        if (i == SIM_MCP_EXIT) {
+            r = SCPE_EXIT;
+            break;
+            }
+#endif
         sim_remote_process_command ();                  /* Process the command and resume processing */
         }
     if ((flag != RU_NEXT) ||                            /* done if not doing NEXT */
@@ -9428,6 +9529,10 @@ signal (SIGHUP, sigterm_received ? SIG_IGN : SIG_DFL);  /* cancel WRU */
 signal (SIGTERM, sigterm_received ? SIG_IGN : SIG_DFL); /* cancel WRU */
 sim_flush_buffered_files();
 sim_cancel (&sim_flush_unit);                           /* cancel flush timer */
+#if defined(USE_SIM_MCP)
+sim_cancel (&sim_mcp_unit);
+sim_mcp_run (0);
+#endif
 sim_cancel_step ();                                     /* cancel step timer */
 sim_throt_cancel ();                                    /* cancel throttle */
 AIO_UPDATE_QUEUE;
