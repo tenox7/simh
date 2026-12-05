@@ -1319,8 +1319,9 @@ static bool tool_serial_connect(call *c, const json *a)
 		call_error(c, "no connection: %s", err);
 		return false;
 	}
+	uint64_t total = mcp_serial_total();		// it takes mcp_mu itself
 	pthread_mutex_lock(&mcp_mu);
-	mcp_serial_cursor = mcp_serial_total();
+	mcp_serial_cursor = total;
 	pthread_mutex_unlock(&mcp_mu);
 	// what the line says first (SIMH's own "Connected to ..." banner)
 	sleep_ms(c, 300);
