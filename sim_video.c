@@ -2587,6 +2587,7 @@ _show_val = val;
 _show_desc = desc;
 
 user_event.type = SDL_USEREVENT;
+user_event.user.windowID = vid_first.vid_windowID;      /* the event loop drops user events of no window */
 user_event.user.code = EVENT_SHOW;
 user_event.user.data1 = NULL;
 user_event.user.data2 = NULL;
@@ -2695,6 +2696,7 @@ _screenshot_stat = -1;
 _screenshot_filename = filename;
 
 user_event.type = SDL_USEREVENT;
+user_event.user.windowID = vid_first.vid_windowID;      /* the event loop drops user events of no window */
 user_event.user.code = EVENT_SCREENSHOT;
 user_event.user.data1 = NULL;
 user_event.user.data2 = NULL;
