@@ -320,8 +320,8 @@ t_stat va_wr (int32 data, int32 PA, int32 access)
 {
 int32 rg = (PA >> 1) & 0x1F;
 if (rg == 0) {
-    if (data > 0)
-        sim_activate_abs (&va_unit[0], tmxr_poll);
+    if (data > 0)                                       /* from ROM: the selftest needs a fixed delay (see va_svc) */
+        sim_activate_abs (&va_unit[0], ADDR_IS_ROM (fault_PC) ? 20000 : tmxr_poll);
     else
         sim_cancel (&va_unit[0]);
     va_addr = ((uint32)data) << QDMAWIDTH;
@@ -988,7 +988,15 @@ poll_time = sim_grtime ();
  * the ROM has been read recently. We can't use fault_PC as the VCB02  *
  * ROM calls subroutines within the main console ROM                   */
 
-if ((poll_time - va_rom_poll) < 100000)                 /* executing from ROM? */
+/*
+ * That is not enough: parts of the selftest run for longer than that  *
+ * in the console ROM without a read of the VCB02 ROM, get tmxr_poll,  *
+ * and then the selftest fails when the host is busy (the console ROM  *
+ * hangs in JMP . at 20051C95).  So the poll is also the deterministic *
+ * one whenever the CPU executes from any ROM (console or VCB02).      */
+
+if (((poll_time - va_rom_poll) < 100000) ||             /* executing from ROM? */
+    ADDR_IS_ROM (fault_PC))
     sim_activate (uptr, 20000);                         /* yes, use fast poll */
 else
     sim_activate (uptr, tmxr_poll);                     /* no, reactivate */

@@ -3300,6 +3300,10 @@ return 0;                                               /* set new cc's */
 
 void cpu_idle (void)
 {
+#if defined (ADDR_IS_ROM)
+if (ADDR_IS_ROM (fault_PC))                             /* the console ROM's wait loops: its selftests */
+    return;                                             /* need simulated time to run evenly */
+#endif
 sim_idle (TMR_CLK, TRUE);
 }
 
