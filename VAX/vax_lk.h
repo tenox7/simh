@@ -131,6 +131,15 @@
 #define LK_F10          0x68
 #define LK_F11          0x71
 #define LK_F12          0x72
+#define LK_F13          0x73
+#define LK_F14          0x74
+#define LK_HELP         0x7C                            /* F15 */
+#define LK_DO           0x7D                            /* F16 */
+#define LK_F17          0x80
+#define LK_F18          0x81
+#define LK_F19          0x82
+#define LK_F20          0x83
+#define LK_ANGLE        0xC9                            /* the < > key, left of Z */
 
 /* special codes */
 

@@ -155,6 +155,21 @@ extern "C" {
 #define SIM_KEY_KP_MULTIPLY    103
 #define SIM_KEY_KP_DIVIDE      104
 
+#define SIM_KEY_F13            105                      /* keys a PC keyboard lacks (LK201) */
+#define SIM_KEY_F14            106
+#define SIM_KEY_F15            107                      /* Help */
+#define SIM_KEY_F16            108                      /* Do */
+#define SIM_KEY_F17            109
+#define SIM_KEY_F18            110
+#define SIM_KEY_F19            111
+#define SIM_KEY_F20            112
+#define SIM_KEY_KP_PF1         113
+#define SIM_KEY_KP_PF2         114
+#define SIM_KEY_KP_PF3         115
+#define SIM_KEY_KP_PF4         116
+#define SIM_KEY_KP_COMMA       117
+#define SIM_KEY_KP_MINUS       118
+
 #define SIM_KEY_UNKNOWN        200
 
 #define SIM_ALPHA_NONE         1

@@ -167,6 +167,15 @@ LK_KEYDATA LK_KEY_F9         = { 11, LK_F9 };
 LK_KEYDATA LK_KEY_F10        = { 11, LK_F10 };
 LK_KEYDATA LK_KEY_F11        = { 12, LK_F11 };
 LK_KEYDATA LK_KEY_F12        = { 12, LK_F12 };
+LK_KEYDATA LK_KEY_F13        = { 12, LK_F13 };
+LK_KEYDATA LK_KEY_F14        = { 12, LK_F14 };
+LK_KEYDATA LK_KEY_HELP       = { 13, LK_HELP };
+LK_KEYDATA LK_KEY_DO         = { 13, LK_DO };
+LK_KEYDATA LK_KEY_F17        = { 14, LK_F17 };
+LK_KEYDATA LK_KEY_F18        = { 14, LK_F18 };
+LK_KEYDATA LK_KEY_F19        = { 14, LK_F19 };
+LK_KEYDATA LK_KEY_F20        = { 14, LK_F20 };
+LK_KEYDATA LK_KEY_ANGLE      = { 1, LK_ANGLE };
 
 /* Debugging Bitmaps */
 
@@ -648,7 +657,10 @@ switch (key) {
         lk_key = LK_KEY_VBAR;
         break;
 
-    case SIM_KEY_LEFT_BACKSLASH:
+    case SIM_KEY_LEFT_BACKSLASH:                        /* the ISO key left of Z: < > on the LK201 */
+        lk_key = LK_KEY_ANGLE;
+        break;
+
     case SIM_KEY_COMMA:
         lk_key = LK_KEY_COMMA;
         break;
@@ -663,7 +675,42 @@ switch (key) {
 
     /* case SIM_KEY_PRINT: */
     /* case SIM_KEY_PAUSE: */
-    /* case SIM_KEY_ESC: */
+
+    case SIM_KEY_ESC:                                   /* F11 is ESC on the LK201 */
+        lk_key = LK_KEY_F11;
+        break;
+
+    case SIM_KEY_F13:
+        lk_key = LK_KEY_F13;
+        break;
+
+    case SIM_KEY_F14:
+        lk_key = LK_KEY_F14;
+        break;
+
+    case SIM_KEY_F15:
+        lk_key = LK_KEY_HELP;
+        break;
+
+    case SIM_KEY_F16:
+        lk_key = LK_KEY_DO;
+        break;
+
+    case SIM_KEY_F17:
+        lk_key = LK_KEY_F17;
+        break;
+
+    case SIM_KEY_F18:
+        lk_key = LK_KEY_F18;
+        break;
+
+    case SIM_KEY_F19:
+        lk_key = LK_KEY_F19;
+        break;
+
+    case SIM_KEY_F20:
+        lk_key = LK_KEY_F20;
+        break;
 
     case SIM_KEY_BACKSPACE:
         lk_key = LK_KEY_DELETE;
@@ -752,22 +799,84 @@ switch (key) {
         lk_key = LK_KEY_UNKNOWN;
         break;
 
-    case SIM_KEY_KP_ADD:
-    case SIM_KEY_KP_SUBTRACT:
-    case SIM_KEY_KP_END:
-    case SIM_KEY_KP_DOWN:
-    case SIM_KEY_KP_PAGE_DOWN:
-    case SIM_KEY_KP_LEFT:
-    case SIM_KEY_KP_RIGHT:
-    case SIM_KEY_KP_HOME:
-    case SIM_KEY_KP_UP:
-    case SIM_KEY_KP_PAGE_UP:
-    case SIM_KEY_KP_INSERT:
-    case SIM_KEY_KP_DELETE:
-    case SIM_KEY_KP_5:
-    case SIM_KEY_KP_ENTER:
-    case SIM_KEY_KP_MULTIPLY:
+    /* The numeric keypad, by position: the PC's top row (Num Lock / * -)
+       is the LK201's PF1 to PF4, and its + is the LK201's comma */
+
+    case SIM_KEY_KP_PF1:
+        lk_key = LK_KEY_KP_PF1;
+        break;
+
+    case SIM_KEY_KP_PF2:
     case SIM_KEY_KP_DIVIDE:
+        lk_key = LK_KEY_KP_PF2;
+        break;
+
+    case SIM_KEY_KP_PF3:
+    case SIM_KEY_KP_MULTIPLY:
+        lk_key = LK_KEY_KP_PF3;
+        break;
+
+    case SIM_KEY_KP_PF4:
+    case SIM_KEY_KP_SUBTRACT:
+        lk_key = LK_KEY_KP_PF4;
+        break;
+
+    case SIM_KEY_KP_COMMA:
+    case SIM_KEY_KP_ADD:
+        lk_key = LK_KEY_KP_COMMA;
+        break;
+
+    case SIM_KEY_KP_MINUS:
+        lk_key = LK_KEY_KP_HYPHEN;
+        break;
+
+    case SIM_KEY_KP_INSERT:
+        lk_key = LK_KEY_KP_0;
+        break;
+
+    case SIM_KEY_KP_END:
+        lk_key = LK_KEY_KP_1;
+        break;
+
+    case SIM_KEY_KP_DOWN:
+        lk_key = LK_KEY_KP_2;
+        break;
+
+    case SIM_KEY_KP_PAGE_DOWN:
+        lk_key = LK_KEY_KP_3;
+        break;
+
+    case SIM_KEY_KP_LEFT:
+        lk_key = LK_KEY_KP_4;
+        break;
+
+    case SIM_KEY_KP_5:
+        lk_key = LK_KEY_KP_5;
+        break;
+
+    case SIM_KEY_KP_RIGHT:
+        lk_key = LK_KEY_KP_6;
+        break;
+
+    case SIM_KEY_KP_HOME:
+        lk_key = LK_KEY_KP_7;
+        break;
+
+    case SIM_KEY_KP_UP:
+        lk_key = LK_KEY_KP_8;
+        break;
+
+    case SIM_KEY_KP_PAGE_UP:
+        lk_key = LK_KEY_KP_9;
+        break;
+
+    case SIM_KEY_KP_DELETE:
+        lk_key = LK_KEY_KP_PERIOD;
+        break;
+
+    case SIM_KEY_KP_ENTER:
+        lk_key = LK_KEY_KP_ENTER;
+        break;
 
     case SIM_KEY_UNKNOWN:
         lk_key = LK_KEY_UNKNOWN;
