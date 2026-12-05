@@ -709,7 +709,7 @@ ifeq (${WIN32},)  #*nix Environments (&& cygwin)
     endif
   endif
   ifneq (,$(call find_include,zlib))
-    ifneq (,$(call find_lib,z))
+    ifneq (,$(or $(call find_lib,z),$(findstring Darwin,$(OSTYPE))))
       OS_CCDEFS += -DHAVE_ZLIB
       OS_LDFLAGS += -lz
       $(info using zlib: $(call find_lib,z) $(call find_include,zlib))
