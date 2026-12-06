@@ -171,7 +171,7 @@ const char *va_fnc[] = {                                /* logic functions */
     "D AND S",
     "NOT (D XOR S)",
     "S",
-    "NOT (S) OR S",
+    "NOT (D) OR S",
     "D",
     "D OR NOT (S)",
     "D OR S",
@@ -526,8 +526,8 @@ switch (fnc & 0xF) {
         dest = src;
         break;
 
-    case 0xB:                                           /* NOT (S) OR S */
-        dest = ~(src) | src;
+    case 0xB:                                           /* NOT (D) OR S */
+        dest = ~(dest) | src;
         break;
 
     case 0xC:                                           /* D */
@@ -1694,7 +1694,7 @@ sim_debug (DBG_ROP, gpx_dev, "\n");
 
 t_stat va_ptb (UNIT *uptr, t_bool zmode)
 {
-uint32 val = 0, sc;
+uint32 val = 0, sc, sel, cn;
 t_bool clip;
 
 if ((uptr->CMD != CMD_PTBX) && (uptr->CMD != CMD_PTBZ))
@@ -1734,10 +1734,17 @@ for (;;) {
         if (zmode)
             va_buf[dst_fast.pix] = val & VA_PLANE_MASK;
         else {
-            if (val & (1u << sc))
-                va_buf[dst_fast.pix] = va_buf[dst_fast.pix] | va_ucs; /* set pixel in selected chips */
-            else
-                va_buf[dst_fast.pix] = va_buf[dst_fast.pix] & ~va_ucs; /* clear pixel in selected chips */
+            /* The I/D data is each selected Viper's source: its logic function,
+               masks and colours decide what its plane gets. The DECwindows server
+               loads a 1-bit glyph into one plane with all chips selected and
+               function D (no change) in the others; writing every selected plane
+               mixed fonts that share the same off-screen place in other planes. */
+            for (sel = va_ucs, cn = 0; sel; sel >>= 1, cn++) {
+                if (sel & 1) {                          /* chip selected? */
+                    va_vdp[cn].rg[VDP_SRC] = val;
+                    va_viper_rop (cn, sc, &va_buf[dst_fast.pix]);
+                    }
+                }
             }
         sim_debug (DBG_ROP, gpx_dev, "-> Dest X: %d, Y: %d, pix: %X\n", dst_fast.x, dst_slow.y, va_buf[dst_fast.pix]);
         va_updated[dst_slow.y + dst_fast.y + dy] = TRUE;
