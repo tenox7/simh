@@ -171,6 +171,8 @@ uint32 va_palette[256];                                 /* Colour palette */
 
 uint32 va_dla = 0;                                      /* display list addr */
 uint32 va_rom_poll = 0;
+extern t_bool (*clk_selftest)(void);
+extern int32 ka_bdr;                                    /* KA630 LEDs (vax630_sysdev.c) */
 
 /* debug variables */
 
@@ -870,6 +872,20 @@ for (ln = y1; ln < y2; ln++)
 
 /* Screen update service routine */
 
+/* TRUE while the console ROM runs its selftest: code from either ROM, or
+   the LEDs show a test number (E down to 4; 3 to 0 = boot). Parts of the
+   test run from a copy in RAM, with few reads of either ROM. In the
+   selftest va_svc polls and clk_svc ticks by instructions, not by the
+   host's time, so that the test sees the same timing on every host. */
+
+static t_bool va_selftest (void)
+{
+int32 led = ka_bdr & 0xF;
+
+return (((sim_grtime () - va_rom_poll) < 100000) || ADDR_IS_ROM (fault_PC) ||
+        ((led >= 4) && (led <= 0xE)));
+}
+
 t_stat va_svc (UNIT *uptr)
 {
 SIM_MOUSE_EVENT mev;
@@ -879,7 +895,6 @@ uint32 lines;
 uint32 col, off, pix;
 uint16 *plna, *plnb;
 uint16 bita, bitb;
-uint32 poll_time;
 int32 ln;
 
 va_adp_svc (uptr);
@@ -981,8 +996,6 @@ if (updated)                                            /* video updated? */
     vid_refresh ();                                     /* put to screen */
 
 ua2681_svc (&va_uart);                                  /* service DUART */
-poll_time = sim_grtime ();
-
 /*
  * The interval tmxr_poll is too variable for use during the selftest. *
  * Instead we use a more deterministic value when we detect that we    *
@@ -995,10 +1008,11 @@ poll_time = sim_grtime ();
  * in the console ROM without a read of the VCB02 ROM, get tmxr_poll,  *
  * and then the selftest fails when the host is busy (the console ROM  *
  * hangs in JMP . at 20051C95).  So the poll is also the deterministic *
- * one whenever the CPU executes from any ROM (console or VCB02).      */
+ * one whenever the CPU executes from any ROM (console or VCB02), and  *
+ * while the LEDs show a test number (test A runs from RAM). See       *
+ * va_selftest. clk_svc does the same, so both count instructions.     */
 
-if (((poll_time - va_rom_poll) < 100000) ||             /* executing from ROM? */
-    ADDR_IS_ROM (fault_PC))
+if (va_selftest ())                                     /* in the ROM selftest? */
     sim_activate (uptr, 20000);                         /* yes, use fast poll */
 else
     sim_activate (uptr, tmxr_poll);                     /* no, reactivate */
@@ -1100,6 +1114,7 @@ va_mcsr = 0;
 va_rdbk = 0;
 va_dla = 0;
 va_rom_poll = 0;
+clk_selftest = (dptr->flags & DEV_DIS) ? NULL : &va_selftest;
 
 for (i = 0; i < VA_YSIZE; i++)
     va_updated[i] = TRUE;

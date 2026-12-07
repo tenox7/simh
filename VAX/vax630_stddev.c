@@ -54,6 +54,7 @@ int32 clk_csr = 0;                                      /* control/status */
 int32 clk_tps = 100;                                    /* ticks/second */
 int32 tmxr_poll = CLK_DELAY * TMXR_MULT;                /* term mux poll */
 int32 tmr_poll = CLK_DELAY;                             /* pgm timer poll */
+t_bool (*clk_selftest)(void) = NULL;                    /* set by the QDSS: TRUE during its ROM selftest */
 
 t_stat tti_svc (UNIT *uptr);
 t_stat tto_svc (UNIT *uptr);
@@ -383,6 +384,19 @@ int32 t;
 
 if (clk_csr & CSR_IE)
     SET_INT (CLK);
+/*
+ * The console ROM's QDSS selftest compares the vertical sync with this
+ * clock (test A, then JMP . at 20051C95 when it fails). In the selftest
+ * the QDSS syncs every 20000 instructions (see va_svc), but this clock
+ * follows the host's time: on a fast host there are too many syncs in a
+ * tick, and the test fails (always on Linux, at random on macOS). So in
+ * the selftest the clock ticks by instructions too: 12000 = 100 Hz
+ * against the 60 Hz sync, as on a real VAXstation II/GPX.
+ */
+if (clk_selftest && clk_selftest ()) {
+    sim_activate (uptr, 12000);                         /* timer unit: by instructions */
+    return SCPE_OK;
+    }
 t = sim_rtcn_calb (clk_tps, TMR_CLK);                   /* calibrate clock */
 sim_activate_after (uptr, 1000000/clk_tps);             /* reactivate unit */
 tmr_poll = t;                                           /* set tmr poll */
