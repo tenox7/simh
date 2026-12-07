@@ -119,7 +119,9 @@ static int _do_redirects (Slirp *slirp, struct redir_tcp_udp *head)
 struct in_addr host_addr;
 int ret = 0;
 
-host_addr.s_addr = htonl(INADDR_ANY);
+/* Forwarded ports listen on this computer only (127.0.0.1),
+   not on every network interface. */
+host_addr.s_addr = htonl(INADDR_LOOPBACK);
 if (head) {
     ret = _do_redirects (slirp, head->next);
     if (slirp_add_hostfwd (slirp, head->is_udp, host_addr, head->lport, head->inaddr, head->port) < 0) {
