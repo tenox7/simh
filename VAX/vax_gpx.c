@@ -1576,15 +1576,31 @@ if (va_adp[ADP_CMD1] & 0x800) {                         /* source 1 enabled? */
     sy = sy + va_adp[ADP_SYO];
 
     if ((va_adp[ADP_MDE] & 0x3) == 0) {                 /* normal mode */
-        if ((va_adp[ADP_FSDX] < 0) && (va_adp[ADP_FDX] > 0))
-            va_line_init (&s1_fast, -va_adp[ADP_FDX], 0, pix);
-        else
-            va_line_init (&s1_fast, va_adp[ADP_FDX], 0, pix);
+        if (va_adp[ADP_FDY] != 0) {                     /* dest fast vector not along X? */
+            /* A turned copy: VWS saves the pixels under a vertical
+               line into a row off screen (dest fast vector down) and
+               puts them back (dest fast vector down, source along X).
+               The source still runs along X and down, one pixel for
+               each step of the dest vectors. */
+            int32 fl = (abs (va_adp[ADP_FDX]) > abs (va_adp[ADP_FDY])) ?
+                abs (va_adp[ADP_FDX]) : abs (va_adp[ADP_FDY]);
+            int32 sl = (abs (va_adp[ADP_SDX]) > abs (va_adp[ADP_SDY])) ?
+                abs (va_adp[ADP_SDX]) : abs (va_adp[ADP_SDY]);
 
-        if ((va_adp[ADP_SSDY] < 0) && (va_adp[ADP_SDY] > 0))
-            va_line_init (&s1_slow, 0, -va_adp[ADP_SDY], pix);
-        else
-            va_line_init (&s1_slow, 0, va_adp[ADP_SDY], pix);
+            va_line_init (&s1_fast, (va_adp[ADP_FSDX] < 0) ? -fl : fl, 0, pix);
+            va_line_init (&s1_slow, 0, (va_adp[ADP_SSDY] < 0) ? -sl : sl, pix);
+            }
+        else {
+            if ((va_adp[ADP_FSDX] < 0) && (va_adp[ADP_FDX] > 0))
+                va_line_init (&s1_fast, -va_adp[ADP_FDX], 0, pix);
+            else
+                va_line_init (&s1_fast, va_adp[ADP_FDX], 0, pix);
+
+            if ((va_adp[ADP_SSDY] < 0) && (va_adp[ADP_SDY] > 0))
+                va_line_init (&s1_slow, 0, -va_adp[ADP_SDY], pix);
+            else
+                va_line_init (&s1_slow, 0, va_adp[ADP_SDY], pix);
+            }
         }
     else {                                              /* linear pattern mode */
         va_line_init (&s1_fast, va_adp[ADP_FSDX], 0, pix);
