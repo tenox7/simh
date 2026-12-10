@@ -617,7 +617,13 @@ findso:
              * and ti, and return
              * XXX Some OS's don't tell us whether the connect()
              * succeeded or not.  So we must time it out.
+             * Read the SYN's options (the guest's MSS) now: when the
+             * connect is done, tcp_input comes back with no mbuf and
+             * no options, and the guest would get segments of 1460
+             * bytes whatever MSS it asked for.
              */
+            if (optp)
+                tcp_dooptions(tp, (u_char *)optp, optlen, ti);
             so->so_m = m;
             so->so_ti = ti;
             tp->t_timer[TCPT_KEEP] = TCPTV_KEEP_INIT;
