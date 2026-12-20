@@ -330,6 +330,8 @@ switch ((pa >> 2) & 03) {                               /* case on PA<2:1> */
 
     case 00:                                            /* CSR */
         data = dz_csr = dz_csr & ~CSR_MBZ;
+        if (dz_func[0] == DZ_KEYBOARD)                  /* VAXstation: console */
+            lk_poll_idle ((data & CSR_RDONE) != 0);     /* waits for the keyboard? */
         break;
 
     case 01:                                            /* RBUF */

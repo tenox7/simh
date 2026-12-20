@@ -36,6 +36,8 @@
 
 #include "vax_lk.h"
 
+extern int32 mapen;
+
 /* States */
 
 #define LK_IDLE           0
@@ -188,10 +190,17 @@ int32 lk_keysdown = 0;                                  /* no of keys held down 
 LK_FIFO lk_sndf;                                        /* send FIFO */
 LK_FIFO lk_rcvf;                                        /* receive FIFO */
 int32 lk_mode[16];                                      /* mode of each key group */
+static uint8 lk_type_buf[CBUFSIZE];                     /* the text */
+static uint32 lk_type_len = 0;                          /* its length */
+static uint32 lk_type_pos = 0;                          /* next character */
+static int32 lk_idle = 0;                               /* empty reads in a row */
 
 t_stat lk_wr (uint8 c);
 t_stat lk_rd (uint8 *c);
 t_stat lk_reset (DEVICE *dptr);
+t_stat lk_set_type (UNIT *uptr, int32 val, CONST char *cptr, void *desc);
+t_stat lk_show_type (FILE *st, UNIT *uptr, int32 val, CONST void *desc);
+t_stat lk_help (FILE *st, DEVICE *dptr, UNIT *uptr, int32 flag, const char *cptr);
 void lk_reset_mode (void);
 void lk_cmd (void);
 const char *lk_description (DEVICE *dptr);
@@ -221,6 +230,8 @@ REG lk_reg[] = {
     };
 
 MTAB lk_mod[] = {
+    { MTAB_XTD|MTAB_VDV|MTAB_VALR|MTAB_QUOTE, 0, "TYPE", "TYPE=\"text\"",
+        &lk_set_type, &lk_show_type, NULL, "Text typed at the console prompt after power-up" },
     { 0 }
     };
 
@@ -230,7 +241,7 @@ DEVICE lk_dev = {
     NULL, NULL, &lk_reset,
     NULL, NULL, NULL,
     NULL, DEV_DIS | DEV_DEBUG, 0,
-    lk_debug, NULL, NULL, NULL, NULL, NULL,
+    lk_debug, NULL, NULL, &lk_help, NULL, NULL,
     &lk_description
     };
 
@@ -909,6 +920,8 @@ lk_mode[14] = LK_MODE_AUTODOWN;                         /* 14 = function keys: f
 
 t_stat lk_reset (DEVICE *dptr)
 {
+lk_type_pos = 0;                                        /* type the TYPE text again */
+lk_idle = 0;
 lk_clear_fifo (&lk_sndf);
 lk_clear_fifo (&lk_rcvf);
 lk_keysdown = 0;
@@ -964,6 +977,162 @@ switch (mode) {
             }
         break;
     }
+}
+
+/* SET LK TYPE="text": the keyboard types the text once after power-up,
+   when the console ROM waits at its prompt. The VAXstation 2000, 3100
+   and 4000 ROMs boot by themselves only when the power-up self-test
+   finds no hard error, and SIMH fails some of those tests. With
+   TYPE="b dka0\r" the machine boots anyway.
+
+   The console waits in a loop that reads the DZ status register while
+   the receiver is empty (lk_poll_idle). The text is typed a character
+   at a time, each after LK_IDLE_POLLS such reads in a row, made from
+   the ROM with memory mapping off. The longest run in the self-test is
+   about 1000 reads; at the prompt the loop never ends. Once an
+   operating system reads the register (mapping on), the rest of the
+   text is dropped, so a later halt to the console stays halted. */
+
+#define LK_IDLE_POLLS   4000
+
+static const struct {
+    char plain, shifted;
+    int key;
+    } lk_type_keys[] = {
+    { 'a', 'A', SIM_KEY_A }, { 'b', 'B', SIM_KEY_B }, { 'c', 'C', SIM_KEY_C },
+    { 'd', 'D', SIM_KEY_D }, { 'e', 'E', SIM_KEY_E }, { 'f', 'F', SIM_KEY_F },
+    { 'g', 'G', SIM_KEY_G }, { 'h', 'H', SIM_KEY_H }, { 'i', 'I', SIM_KEY_I },
+    { 'j', 'J', SIM_KEY_J }, { 'k', 'K', SIM_KEY_K }, { 'l', 'L', SIM_KEY_L },
+    { 'm', 'M', SIM_KEY_M }, { 'n', 'N', SIM_KEY_N }, { 'o', 'O', SIM_KEY_O },
+    { 'p', 'P', SIM_KEY_P }, { 'q', 'Q', SIM_KEY_Q }, { 'r', 'R', SIM_KEY_R },
+    { 's', 'S', SIM_KEY_S }, { 't', 'T', SIM_KEY_T }, { 'u', 'U', SIM_KEY_U },
+    { 'v', 'V', SIM_KEY_V }, { 'w', 'W', SIM_KEY_W }, { 'x', 'X', SIM_KEY_X },
+    { 'y', 'Y', SIM_KEY_Y }, { 'z', 'Z', SIM_KEY_Z },
+    { '1', '!', SIM_KEY_1 }, { '2', '@', SIM_KEY_2 }, { '3', '#', SIM_KEY_3 },
+    { '4', '$', SIM_KEY_4 }, { '5', '%', SIM_KEY_5 }, { '6', '^', SIM_KEY_6 },
+    { '7', '&', SIM_KEY_7 }, { '8', '*', SIM_KEY_8 }, { '9', '(', SIM_KEY_9 },
+    { '0', ')', SIM_KEY_0 }, { '-', '_', SIM_KEY_MINUS }, { '=', '+', SIM_KEY_EQUALS },
+    { '[', '{', SIM_KEY_LEFT_BRACKET }, { ']', '}', SIM_KEY_RIGHT_BRACKET },
+    { ';', ':', SIM_KEY_SEMICOLON }, { '\'', '"', SIM_KEY_SINGLE_QUOTE },
+    { '`', '~', SIM_KEY_BACKQUOTE }, { '\\', '|', SIM_KEY_BACKSLASH },
+    { ',', 0, SIM_KEY_COMMA }, { '.', 0, SIM_KEY_PERIOD }, { '/', '?', SIM_KEY_SLASH },
+    { '<', '>', SIM_KEY_LEFT_BACKSLASH }, { ' ', 0, SIM_KEY_SPACE },
+    { '\r', 0, SIM_KEY_ENTER }, { '\n', 0, SIM_KEY_ENTER }, { '\t', 0, SIM_KEY_TAB },
+    { 0, 0, 0 }
+    };
+
+static void lk_type_key (int key, uint32 state)
+{
+SIM_KEY_EVENT ev;
+
+memset (&ev, 0, sizeof (ev));
+ev.key = key;
+ev.state = state;
+ev.dev = &lk_dev;
+lk_event (&ev);
+}
+
+static void lk_type_char (uint8 c)
+{
+int i;
+
+for (i = 0; lk_type_keys[i].key || lk_type_keys[i].plain; i++) {
+    if (c == (uint8)lk_type_keys[i].plain || (lk_type_keys[i].shifted && (c == (uint8)lk_type_keys[i].shifted))) {
+        t_bool shift = (c != (uint8)lk_type_keys[i].plain);
+
+        sim_debug (DBG_CMD, &lk_dev, "TYPE: '%c'\n", (c >= ' ') ? c : '.');
+        if (shift)
+            lk_type_key (SIM_KEY_SHIFT_L, SIM_KEYPRESS_DOWN);
+        lk_type_key (lk_type_keys[i].key, SIM_KEYPRESS_DOWN);
+        lk_type_key (lk_type_keys[i].key, SIM_KEYPRESS_UP);
+        if (shift)
+            lk_type_key (SIM_KEY_SHIFT_L, SIM_KEYPRESS_UP);
+        return;
+        }
+    }
+}
+
+void lk_poll_idle (t_bool rdone)                        /* CPU read the DZ status */
+{
+if (lk_type_pos >= lk_type_len)                         /* nothing to type? */
+    return;
+if (mapen) {                                            /* an OS runs: */
+    lk_type_pos = lk_type_len;                          /* too late */
+    return;
+    }
+if (rdone || !ADDR_IS_ROM (fault_PC)) {                 /* input waits, or not the ROM */
+    lk_idle = 0;
+    return;
+    }
+if (++lk_idle < LK_IDLE_POLLS)
+    return;
+lk_idle = 0;
+lk_type_char (lk_type_buf[lk_type_pos++]);
+}
+
+t_stat lk_set_type (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
+{
+uint8 buf[CBUFSIZE];
+uint32 len = 0;
+t_stat r;
+int i;
+
+if ((cptr == NULL) || (*cptr == 0)) {                   /* SET LK TYPE= clears it */
+    lk_type_len = lk_type_pos = 0;
+    return SCPE_OK;
+    }
+if ((*cptr != '"') && (*cptr != '\''))
+    return sim_messagef (SCPE_ARG, "TYPE needs a quoted text, such as TYPE=\"b dka0\\r\"\n");
+r = sim_decode_quoted_string (cptr, buf, &len);
+if (r != SCPE_OK)
+    return r;
+for (i = 0; i < (int)len; i++) {
+    int k;
+
+    for (k = 0; lk_type_keys[k].key || lk_type_keys[k].plain; k++)
+        if ((buf[i] == (uint8)lk_type_keys[k].plain) ||
+            (lk_type_keys[k].shifted && (buf[i] == (uint8)lk_type_keys[k].shifted)))
+            break;
+    if (!lk_type_keys[k].key && !lk_type_keys[k].plain)
+        return sim_messagef (SCPE_ARG, "The LK201 has no key for the character 0x%02X\n", buf[i]);
+    }
+memcpy (lk_type_buf, buf, len);
+lk_type_len = len;
+lk_type_pos = 0;
+lk_idle = 0;
+return SCPE_OK;
+}
+
+t_stat lk_show_type (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
+{
+if (lk_type_len == 0)
+    fprintf (st, "no TYPE text");
+else {
+    char *s = sim_encode_quoted_string (lk_type_buf, lk_type_len);
+
+    fprintf (st, "TYPE=%s%s", s ? s : "?", (lk_type_pos >= lk_type_len) ? " (typed)" : "");
+    free (s);
+    }
+return SCPE_OK;
+}
+
+t_stat lk_help (FILE *st, DEVICE *dptr, UNIT *uptr, int32 flag, const char *cptr)
+{
+fprintf (st, "LK201 Keyboard (LK)\n\n");
+fprintf (st, "The LK201 is the keyboard of the VAXstations.\n\n");
+fprintf (st, "   SET LK TYPE=\"text\"      type the text once after power-up, when the\n");
+fprintf (st, "                           console ROM waits at its prompt (VAXstation\n");
+fprintf (st, "                           2000, 3100 and 4000). \\r is the Return key.\n");
+fprintf (st, "   SET LK TYPE=             type nothing\n\n");
+fprintf (st, "These ROMs boot by themselves only when the power-up self-test finds no\n");
+fprintf (st, "hard error, and the simulator fails some of those tests. To boot anyway:\n\n");
+fprintf (st, "   sim> SET LK TYPE=\"b dka0\\r\"\n\n");
+fprintf (st, "Each RESET or BOOT types the text again. Once an operating system runs, the\n");
+fprintf (st, "rest of the text is dropped, so a later halt to the console prompt stays\n");
+fprintf (st, "there.\n\n");
+fprint_set_help (st, dptr);
+fprint_show_help (st, dptr);
+return SCPE_OK;
 }
 
 const char *lk_description (DEVICE *dptr)

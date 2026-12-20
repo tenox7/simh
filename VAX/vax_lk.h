@@ -157,5 +157,6 @@
 t_stat lk_wr (uint8 c);
 t_stat lk_rd (uint8 *c);
 void lk_event (SIM_KEY_EVENT *ev);
+void lk_poll_idle (t_bool rdone);
 
 #endif
