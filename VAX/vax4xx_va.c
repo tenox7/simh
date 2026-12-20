@@ -845,12 +845,16 @@ int32 val;
 saved_inst = (va_dla >> 16) & 0xFFFF;                   /* get saved instruction */
 va_dla = va_dla & 0x0000FFFF;                           /* get saved address */
 if ((va_dla < VA_TMP_OF) || (saved_inst & 0x2000)) {
-    if (va_fcc_fifo_sz == 0)
-        return;
+    if (va_fcc_fifo_sz == 0) {                          /* still nothing to read? */
+        va_dla = va_dla | (saved_inst << 16);           /* keep the saved instruction: */
+        return;                                         /* it was lost, and the list */
+        }                                               /* went on at the next word */
     inst = va_fcc_fifo_rd ();
     }
-else
-    inst = va_ram[va_dla++];
+else {
+    inst = va_ram[va_dla];
+    va_dla = (va_dla + 1) & (RAM_SIZE - 1);             /* wrap: past FFFF it read */
+    }                                                   /* past the array */
 if (saved_inst & 0x1000)                                /* saved decode flag */
     nodec = TRUE;
 
@@ -929,8 +933,10 @@ for (;;) {
             break;
         inst = va_fcc_fifo_rd ();
         }
-    else
-        inst = va_ram[va_dla++];
+    else {
+        inst = va_ram[va_dla];
+        va_dla = (va_dla + 1) & (RAM_SIZE - 1);
+        }
     sim_debug (DBG_ROP, &va_dev, "DLIST: %04X = %04X ", (va_dla == 0) ? 0 : (va_dla - 1), inst);
     }
 sim_debug (DBG_ROP, &va_dev, "Display list complete\n");
