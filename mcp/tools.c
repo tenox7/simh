@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <strings.h>
 #include <math.h>
 #include <errno.h>
@@ -1338,10 +1339,27 @@ static bool tool_serial_write(call *c, const json *a)
 		return false;
 	if (!serial_ready(c))
 		return false;
-	size_t n = strlen(text);
-	char *buf = malloc(n + 1);
-	for (size_t i = 0; i < n; i++)
-		buf[i] = (!raw && text[i] == '\n') ? '\r' : text[i];
+	size_t len = strlen(text), n = 0;
+	char *buf = malloc(len + 1);
+	for (size_t i = 0; i < len; i++) {
+		// \xNN sends byte NN (\x03 is ctrl-c): a client may drop raw control
+		// characters from the JSON; \\x sends a backslash and x
+		if (text[i] == '\\' && text[i + 1] == '\\' && text[i + 2] == 'x') {
+			buf[n++] = '\\';
+			i++;
+		} else if (text[i] == '\\' && text[i + 1] == 'x' && isxdigit((unsigned char)text[i + 2]) &&
+		    isxdigit((unsigned char)text[i + 3])) {
+			char hex[3] = { text[i + 2], text[i + 3], 0 };
+			buf[n++] = (char)strtol(hex, NULL, 16);
+			i += 3;
+		} else
+			buf[n++] = (!raw && text[i] == '\n') ? '\r' : text[i];
+	}
+	uint64_t total = mcp_serial_total();	// it takes mcp_mu itself
+	pthread_mutex_lock(&mcp_mu);
+	if (mcp_serial_cursor < total)
+		mcp_serial_cursor = total;	// the next expect sees the answer, not an old prompt
+	pthread_mutex_unlock(&mcp_mu);
 	bool ok = mcp_serial_put(buf, n);
 	free(buf);
 	if (!ok) {
@@ -1496,6 +1514,10 @@ static bool tool_serial_expect(call *c, const json *a)
 		call_printf(c, "Found after %.1f s. Output up to the match:\n", wall_now() - t0);
 	} else {
 		c->unmet = true;
+		pthread_mutex_lock(&mcp_mu);
+		if (mcp_serial_cursor < end)
+			mcp_serial_cursor = end;	// shown now: the next call does not repeat it
+		pthread_mutex_unlock(&mcp_mu);
 		call_printf(c, "Not found in %.1f s. The output since the last read:\n", wall_now() - t0);
 	}
 	sb_visible(&c->text, out.s ? out.s : "", out.len);

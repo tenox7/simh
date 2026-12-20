@@ -110,7 +110,7 @@
  "annotations":{"openWorldHint":false}},
 
 {"name":"serial-write",
- "description":"Send text to the serial line (see serial-connect), as if typed on a terminal there. \"\\n\" is sent as Return (CR) unless raw is true. Control characters go as they are (\"\\u0003\" is ctrl-c, \"\\u0019\" ctrl-y, \"\\u001a\" ctrl-z).",
+ "description":"Send text to the serial line (see serial-connect), as if typed on a terminal there. \"\\n\" is sent as Return (CR) unless raw is true. Control characters go as they are, or write \\xNN for byte NN: \\x03 is ctrl-c, \\x15 ctrl-u, \\x19 ctrl-y, \\x1a ctrl-z (\\\\x sends a backslash and x). It moves the read cursor to the end, so the next serial-expect sees the answer, not an old prompt.",
  "inputSchema":{"type":"object","properties":{
    "text":{"type":"string","description":"what to send"},
    "raw":{"type":"boolean","description":"send \\n as LF, not CR (default: false)"}},
@@ -125,7 +125,7 @@
  "annotations":{"readOnlyHint":true,"openWorldHint":false}},
 
 {"name":"serial-expect",
- "description":"Wait until some text comes from the serial line. It looks at the output after the last serial read, so call it after the write that should cause the text. Returns the output up to the match; the next read starts after it.",
+ "description":"Wait until some text comes from the serial line. It looks at the output after the last serial read, so call it after the write that should cause the text. Returns the output up to the match; the next read starts after it. When the text does not come, it returns what came, and the next read starts after that.",
  "inputSchema":{"type":"object","properties":{
    "text":{"type":"string","description":"the text to wait for"},
    "regex":{"type":"boolean","description":"text is a POSIX extended regular expression (default: false)"},
