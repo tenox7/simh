@@ -1451,8 +1451,15 @@ else {                                                  /* up, left or right */
             }
         if (sel) {
             sim_debug (DBG_ROP, gpx_dev, "Scrolling planes %X up by %d pixels (%d, %d, %d, %d)\n", sel, vscroll, va_adp[ADP_PXMN], va_adp[ADP_PYMN], va_adp[ADP_PXMX], va_adp[ADP_PYMX]);
-            x_size = va_adp[ADP_PXMX] - va_adp[ADP_PXMN];
-            y_size = va_adp[ADP_PYMX] - va_adp[ADP_PYMN] - vscroll;
+            x_min = va_adp[ADP_PXMN];                   /* clip window to the buffer: */
+            x_max = va_adp[ADP_PXMX];                   /* unsigned sizes underflowed */
+            if (x_max > VA_XSIZE)                       /* when the scroll exceeded */
+                x_max = VA_XSIZE;                       /* the window (Ultrix 4.5) */
+            y_max = va_adp[ADP_PYMX];
+            if (y_max > (VA_BUFSIZE / VA_XSIZE))
+                y_max = (VA_BUFSIZE / VA_XSIZE);
+            x_size = (x_max > x_min) ? (x_max - x_min) : 0;
+            y_size = (y_max > (va_adp[ADP_PYMN] + vscroll)) ? (y_max - va_adp[ADP_PYMN] - vscroll) : 0;
             y_old = va_adp[ADP_PYMN] + vscroll;
             y_new = va_adp[ADP_PYMN];
             dest = (y_new * VA_XSIZE) + va_adp[ADP_PXMN];
@@ -1493,7 +1500,7 @@ else {                                                  /* up, left or right */
                     dest = (va_adp[ADP_PYMN] * VA_XSIZE) + va_adp[ADP_PXMX] - 1;
                     src = (va_adp[ADP_PYMN] * VA_XSIZE) + va_adp[ADP_PXMX] - hscroll - 1;
                     for (y = y_min; y < y_max; y++) {
-                        for (x = x_max; x >= x_min; x--) {
+                        for (x = x_max; (int32)x >= (int32)x_min; x--) {
                             va_buf[dest] = va_buf[dest] & ~(1u << va_vdp[cn].rg[VDP_PA]);
                             if (x >= x_lim) {
                                 sim_debug (DBG_ROP, gpx_dev, "(%d, %d) copy pixel %X (%d = %d), %X (%d = %d) -> ", x, y, va_buf[src], src, (src & 1023), va_buf[dest], dest, (dest & 1023));
