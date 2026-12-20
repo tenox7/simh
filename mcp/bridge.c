@@ -370,6 +370,8 @@ typedef struct pending {
 	int known[64], n_known;
 	double started, deadline, last_progress;
 	int progress;
+	// a call for a VM that is not there yet, sent on when it comes
+	char *line;
 	struct pending *next;
 } pending;
 
@@ -387,6 +389,7 @@ static void drop(pending *p)
 		close(p->fd);
 	sb_free(&p->in);
 	json_free(p->sel);
+	free(p->line);
 	free(p->id);
 	free(p->token);
 	free(p);
@@ -570,50 +573,52 @@ static void vm_wait(const char *id, const char *token, json *args)
 	calls = p;
 }
 
-static void forward(const char *id, const char *line, json *args)
+// how long a call waits for the VM it names (or any VM) to come: an agent often
+// starts a VM and sends the next call in the same batch, before SIMH is up
+#define FORWARD_WAIT 8.0
+
+// connects to the one VM sel picks; -1 with the reason in b when there is none.
+// *missing: no VM matches, so it may still come
+static int pick_vm(json *sel, sbuf *b, bool *missing)
 {
 	vm_entry v[64];
 	int n = list_vms(v, 64);
-	json *sel = json_get(args, "vm");
 	int match[64], m = 0;
 	for (int i = 0; i < n; i++)
 		if (vm_matches(&v[i], sel))
 			match[m++] = i;
-	sbuf b;
-	sb_init(&b);
+	*missing = !m;
 	if (m != 1) {
 		if (!n)
-			sb_printf(&b, "No SIMH VM is running (%s). Start one in its folder (for example:"
+			sb_printf(b, "No SIMH VM is running (%s). Start one in its folder (for example:"
 				" ./run.sh &), then call vm-wait.", list_diag);
 		else if (!m)
-			sb_puts(&b, "No running VM has that name or PID. Running: ");
+			sb_puts(b, "No running VM has that name or PID. Running: ");
 		else
-			sb_puts(&b, sel ? "Several VMs match; give the PID. Running: " :
+			sb_puts(b, sel ? "Several VMs match; give the PID. Running: " :
 				"Several VMs are running: give vm, a name or PID. Running: ");
-		if (n && m != 1) {
-			sb_putc(&b, '\n');
-			describe_vms(&b, v, n);
+		if (n) {
+			sb_putc(b, '\n');
+			describe_vms(b, v, n);
 		}
-		reply_text(id, b.s, true);
-		sb_free(&b);
-		return;
+		return -1;
 	}
 	vm_entry *vm = &v[match[0]];
 	int fd = connect_vm(vm->sock);
-	if (fd < 0) {
-		sb_printf(&b, "VM %s (pid %d) does not answer on %s.", vm->name, vm->pid, vm->sock);
-		reply_text(id, b.s, true);
-		sb_free(&b);
-		return;
-	}
-	sb_free(&b);
-	sbuf m2;
-	sb_init(&m2);
-	sb_puts(&m2, line);
-	sb_putc(&m2, '\n');
+	if (fd < 0)
+		sb_printf(b, "VM %s (pid %d) does not answer on %s.", vm->name, vm->pid, vm->sock);
+	return fd;
+}
+
+static void send_line(int fd, const char *line)
+{
+	sbuf m;
+	sb_init(&m);
+	sb_puts(&m, line);
+	sb_putc(&m, '\n');
 	size_t off = 0;
-	while (off < m2.len) {
-		ssize_t w = write(fd, m2.s + off, m2.len - off);
+	while (off < m.len) {
+		ssize_t w = write(fd, m.s + off, m.len - off);
 		if (w > 0)
 			off += w;
 		else if (w < 0 && errno == EINTR)
@@ -621,13 +626,55 @@ static void forward(const char *id, const char *line, json *args)
 		else
 			break;
 	}
-	sb_free(&m2);
+	sb_free(&m);
+}
+
+// a waiting call: true when it is answered (an error); sent on, it waits for the VM's answer
+static bool check_forward(pending *p)
+{
+	sbuf b;
+	sb_init(&b);
+	bool missing;
+	int fd = pick_vm(p->sel, &b, &missing);
+	if (fd >= 0) {
+		send_line(fd, p->line);
+		p->fd = fd;
+		free(p->line);
+		p->line = NULL;
+		sb_free(&b);
+		return false;
+	}
+	bool done = !missing || wall_now() >= p->deadline;
+	if (done) {
+		if (missing)
+			sb_printf(&b, " (waited %.0f s for it)", wall_now() - p->started);
+		reply_text(p->id, b.s, true);
+	}
+	sb_free(&b);
+	return done;
+}
+
+static void forward(const char *id, const char *line, json *args)
+{
 	pending *p = calloc(1, sizeof(*p));
 	p->id = strdup(id);
-	p->fd = fd;
+	p->fd = -1;
 	sb_init(&p->in);
+	p->line = strdup(line);
+	json *sel = json_get(args, "vm");
+	if (sel) {
+		sbuf t;
+		sb_init(&t);
+		json_dump(&t, sel);
+		p->sel = json_parse(t.s, t.len, NULL);
+		sb_free(&t);
+	}
+	p->started = wall_now();
+	p->deadline = p->started + FORWARD_WAIT;
 	p->next = calls;
 	calls = p;
+	if (check_forward(p))
+		drop(p);
 }
 
 static bool initialized;
@@ -908,7 +955,7 @@ int main(int argc, char **argv)
 		}
 		for (pending *p = calls, *next; p; p = next) {
 			next = p->next;
-			if (p->fd < 0 && check_wait(p))
+			if (p->fd < 0 && (p->line ? check_forward(p) : check_wait(p)))
 				drop(p);
 		}
 	}
