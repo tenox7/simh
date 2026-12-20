@@ -251,25 +251,38 @@ static int connect_vm(const char *path)
 	return fd;
 }
 
+// what the last list_vms saw, for the message when it found no VM
+static char list_diag[512];
+
 static int list_vms(vm_entry *out, int max)
 {
 	const char *dir = mcp_registry_dir();
-	if (!mcp_registry_ok(dir, false))
+	int files = 0, unread = 0, bad = 0, dead = 0;
+	list_diag[0] = 0;
+	if (!mcp_registry_ok(dir, false)) {
+		snprintf(list_diag, sizeof(list_diag), "%s is missing or not a private folder of ours (%s)",
+			dir, strerror(errno));
 		return 0;
+	}
 	DIR *d = opendir(dir);
-	if (!d)
+	if (!d) {
+		snprintf(list_diag, sizeof(list_diag), "cannot read %s: %s", dir, strerror(errno));
 		return 0;
+	}
 	int n = 0;
 	struct dirent *e;
 	while ((e = readdir(d)) != NULL && n < max) {
 		size_t l = strlen(e->d_name);
 		if (l < 6 || strcmp(e->d_name + l - 5, ".json"))
 			continue;
+		files++;
 		char path[1024];
 		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
 		FILE *f = fopen(path, "r");
-		if (!f)
+		if (!f) {
+			unread++;
 			continue;
+		}
 		char buf[8192];
 		size_t len = fread(buf, 1, sizeof(buf) - 1, f);
 		fclose(f);
@@ -277,6 +290,7 @@ static int list_vms(vm_entry *out, int max)
 		json *j = json_parse(buf, len, NULL);
 		json *pid = json_get(j, "pid");
 		if (!j || !pid || pid->type != JSON_NUMBER) {
+			bad++;
 			json_free(j);
 			continue;
 		}
@@ -284,6 +298,7 @@ static int list_vms(vm_entry *out, int max)
 		memset(v, 0, sizeof(*v));
 		v->pid = (int)pid->num;
 		if (!alive(v->pid)) {
+			dead++;
 			// the simulator died without cleaning up: its files go
 			unlink(path);
 			char sp[1024];
@@ -304,6 +319,9 @@ static int list_vms(vm_entry *out, int max)
 		n++;
 	}
 	closedir(d);
+	if (!n)
+		snprintf(list_diag, sizeof(list_diag), "%s: %d .json files, %d not readable, %d not valid,"
+			" %d of simulators that ended", dir, files, unread, bad, dead);
 	return n;
 }
 
@@ -565,8 +583,8 @@ static void forward(const char *id, const char *line, json *args)
 	sb_init(&b);
 	if (m != 1) {
 		if (!n)
-			sb_puts(&b, "No SIMH VM is running. Start one in its folder (for example:"
-				" ./run.sh &), then call vm-wait.");
+			sb_printf(&b, "No SIMH VM is running (%s). Start one in its folder (for example:"
+				" ./run.sh &), then call vm-wait.", list_diag);
 		else if (!m)
 			sb_puts(&b, "No running VM has that name or PID. Running: ");
 		else
