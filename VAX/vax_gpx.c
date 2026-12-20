@@ -247,6 +247,18 @@ return val;
 
 /* ADP Register descriptions on page 3-58 */
 
+/* Drivers wait for the vertical sync by clearing the status register and
+   reading it until the scroll service (or vertical blanking) bit comes.
+   The Ultrix sg driver gives up after 10000 reads (sg_wait_status: timeout
+   polling for 0x2), which a fast host makes in less time than one frame of
+   the simulator: the X server then failed to start the first session after
+   each boot. So after VA_VSYNC_POLLS such reads in a row the next frame's
+   vertical sync comes at once. */
+
+#define VA_VSYNC_POLLS  500
+
+static int32 va_vsync_polls = 0;                        /* status reads waiting for it */
+
 int32 va_adp_rd (int32 rg)
 {
 int32 data = 0;
@@ -278,6 +290,17 @@ switch (rg) {
                     va_btp (&va_unit[1], (va_unit[1].CMD == CMD_BTPZ));
                 break;
                 }
+        break;
+
+    case ADP_STAT:
+        data = va_adp[ADP_STAT];
+        if ((data & (ADPSTAT_SC | ADPSTAT_VB)) == 0) {  /* waits for vertical sync? */
+            if (++va_vsync_polls >= VA_VSYNC_POLLS) {   /* for a long time: */
+                sim_debug (DBG_ADP, gpx_dev, "adp_rd: vertical sync now, after %d status reads\n", va_vsync_polls);
+                va_adp_svc (NULL);                      /* the next frame now */
+                data = va_adp[ADP_STAT];
+                }
+            }
         break;
 
     default:
@@ -1893,6 +1916,7 @@ return SCPE_OK;
 
 t_stat va_adp_svc (UNIT *uptr)
 {
+va_vsync_polls = 0;
 va_adpstat (ADPSTAT_VB, 0);                             /* vertical blanking */
 
 va_adp[ADP_OXI] = va_adp[ADP_NXI];                      /* load pending index values */
