@@ -28,6 +28,7 @@
 
 #include "vax_defs.h"
 #include "sim_video.h"
+#include "sim_mcp.h"
 #include "vax_gpx.h"
 #include "vax_lk.h"
 #include "vax_vs.h"
@@ -986,6 +987,7 @@ va_cur_x = CUR_X;                                       /* store cursor data */
 va_cur_y = CUR_Y;
 va_cur_v = CUR_V;
 va_cur_f = CUR_F;
+sim_mcp_pointer (va_cur_x, va_cur_y, va_cur_v);         /* the MCP server's mouse tools use it */
 
 if (vid_poll_kb (&kev) == SCPE_OK)                      /* poll keyboard */
     lk_event (&kev);                                    /* push event */
