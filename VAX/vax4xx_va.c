@@ -336,13 +336,25 @@ MTAB va_mod[] = {
     { 0 }
     };
 
+DEBTAB va_debug[] = {
+    { "REG",     DBG_REG,     "Register activity" },
+    { "FIFO",    DBG_FIFO,    "FIFO activity" },
+    { "ADP",     DBG_ADP,     "Address Processor (Adder) activity" },
+    { "VDP",     DBG_VDP,     "Video Processor (Viper) activity" },
+    { "ROP",     DBG_ROP,     "Raster operations" },
+    { "ROM",     DBG_ROM,     "ROM reads" },
+    { "FCC",     DBG_FCC,     "FIFO compression chip activity" },
+    { "CURSOR",  DBG_CURSOR,  "Cursor content, function and visibility activity" },
+    { 0 }
+    };
+
 DEVICE va_dev = {
     "VA", va_unit, va_reg, va_mod,
     2, DEV_RDX, 20, 1, DEV_RDX, 8,
     NULL, NULL, &va_reset,
     NULL, NULL, &va_detach,
-    &va_dib, DEV_DIS, 0,
-    NULL, NULL, NULL, &va_help, NULL, NULL,
+    &va_dib, DEV_DIS | DEV_DEBUG, 0,
+    va_debug, NULL, NULL, &va_help, NULL, NULL,
     &va_description
     };
 
