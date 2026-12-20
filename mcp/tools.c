@@ -953,6 +953,27 @@ static uint64_t send_counts(int cx, int cy, int step)
 	return s;
 }
 
+// after a move: wait until the guest has drawn the pointer where the packets
+// put it. A slow guest (Ultrix 4.5 X on a VAXstation 3100) takes many ticks
+// to follow, and a reading taken too early makes the next step swing past
+static void pointer_settle(call *c, int px, int py)
+{
+	int x, y, still = 0;
+	bool moved = false;
+	for (int t = 0; t < 120 && still < 8; t++) {	// at most 2 s of guest time
+		if (!wait_ticks(c, 1) || !pointer_get(&x, &y))
+			return;
+		if (x != px || y != py) {
+			moved = true;
+			still = 0;
+			px = x;
+			py = y;
+		} else if (moved || t >= 20) {
+			still++;	// a count too small to move it: give up waiting soon
+		}
+	}
+}
+
 // mouse_mu held: put the pointer at x, y
 static void move_to(call *c, int x, int y, int step)
 {
@@ -969,16 +990,28 @@ static void move_to(call *c, int x, int y, int step)
 		// the driver says where it is: move, look, and again. The guest may
 		// speed the mouse up (DECwindows moves the pointer two pixels and
 		// more for a count), and all the way at once then swings past the
-		// target for ever: go half of the way each time, and the last
-		// pixels one count at a time
+		// target for ever: go half of the way each time
+		// Ultrix moves the pointer six pixels and more for a count: learn
+		// the pixels a count from each step, or halving swings for ever
+		double gx = 1, gy = 1;
 		for (int i = 0; i < 48; i++) {
 			if (!pointer_get(&px, &py) || (px == x && py == y))
 				break;
 			int ex = x - px, ey = y - py;
-			int cx = abs(ex) <= 3 ? (ex > 0) - (ex < 0) : ex / 2;
-			int cy = abs(ey) <= 3 ? (ey > 0) - (ey < 0) : ey / 2;
+			int cx = (int)(ex / (2 * gx)), cy = (int)(ey / (2 * gy));
+			if (!cx && ex)
+				cx = ex > 0 ? 1 : -1;
+			if (!cy && ey)
+				cy = ey > 0 ? 1 : -1;
 			wait_delivered(c, 0, send_counts(cx, cy, step), false);
-			wait_ticks(c, 3);
+			pointer_settle(c, px, py);
+			int nx, ny;
+			if (!pointer_get(&nx, &ny))
+				break;
+			if (abs(cx) >= 2 && (nx - px) * cx > 0)
+				gx = fmin(fmax((double)(nx - px) / cx, 0.5), 16);
+			if (abs(cy) >= 2 && (ny - py) * cy > 0)
+				gy = fmin(fmax((double)(ny - py) / cy, 0.5), 16);
 		}
 		return;
 	}
