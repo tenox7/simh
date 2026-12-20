@@ -380,8 +380,9 @@ sim_debug (DBG_FCC, &va_dev, "fcc_fifo_rd: %d, %X (%d) at %08X\n", (va_fcc_fifo_
 if (va_fcc_fifo_rp == RAM_SIZE)                         /* pointer wrap? */
     va_fcc_fifo_rp = 0;
 va_fcc_fifo_sz--;
-if (va_fcc_fifo_sz == 0)
-    va_fcc_fifo_clr ();
+if ((va_fcc_fifo_sz == 0) &&                           /* empty and not a display */
+    (GET_MODE (va_fcc_csr) != MODE_DL))                /* list? Ultrix keeps its own */
+    va_fcc_fifo_clr ();                                 /* PUT/GET values across lists */
 return val;
 }
 
@@ -717,7 +718,9 @@ switch (rg) {
         va_fcc_fifo_sz = va_fcc_fifo_wp - va_fcc_fifo_rp;
         sim_debug (DBG_FCC, &va_dev, "Put pointer wr: mode = %d\n", GET_MODE (va_fcc_csr));
         if ((GET_MODE (va_fcc_csr) != MODE_HALT) && (va_fcc_fifo_sz > 0))
-            va_dmasvc (&va_unit[1]);
+            sim_activate (&va_unit[1], 1);              /* start after this instruction: */
+                                                        /* Ultrix sets PUT and GET with */
+                                                        /* one longword write */
         break;
 
     case FCC_GET:                                       /* get pointer */
@@ -725,7 +728,9 @@ switch (rg) {
         va_fcc_fifo_sz = va_fcc_fifo_wp - va_fcc_fifo_rp;
         sim_debug (DBG_FCC, &va_dev, "Get pointer wr: mode = %d\n", GET_MODE (va_fcc_csr));
         if ((GET_MODE (va_fcc_csr) != MODE_HALT) && (va_fcc_fifo_sz > 0))
-            va_dmasvc (&va_unit[1]);
+            sim_activate (&va_unit[1], 1);              /* start after this instruction: */
+                                                        /* Ultrix sets PUT and GET with */
+                                                        /* one longword write */
         break;
 
     default:
@@ -764,6 +769,7 @@ if (rg >= VA_DAC_OF) {
     }
 if (rg >= VA_FCC_OF) {
     data = va_fcc_rd (pa);
+    SET_IRQL;
     return data;
     }
 if (rg >= VA_ADP_OF) {                                  /* address processor */
@@ -807,6 +813,7 @@ if (rg >= VA_DAC_OF) {
     }
 if (rg >= VA_FCC_OF) {
     va_fcc_wr (pa, val, lnt);
+    SET_IRQL;
     return;
     }
 if (rg >= VA_ADP_OF) {                                  /* address processor */
@@ -1244,7 +1251,7 @@ switch (GET_MODE (va_fcc_csr)) {
     case MODE_DL:
         sim_debug (DBG_FCC, &va_dev, "DMA mode DL\n");
         va_dlist ();
-        if (va_fcc_fifo_sz < va_fcc_fifo_th)
+        if (va_fcc_fifo_sz <= va_fcc_fifo_th)
             va_fcc_int |= 0x80;
         break;
 
