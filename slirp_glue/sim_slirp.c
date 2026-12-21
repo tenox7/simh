@@ -347,6 +347,7 @@ else {
             ++rnd_val;
         sprintf (db_host, "localhost:%d", (int)(rnd_val & 0xFFFF));
         slirp->db_chime  = sim_connect_sock_ex (db_host, db_host, NULL, NULL, SIM_SOCK_OPT_DATAGRAM | SIM_SOCK_OPT_BLOCKING);
+        rnd_val += 7919;                /* port busy or reserved by the OS: try another */
         } while (slirp->db_chime == INVALID_SOCKET);
     memset (&pfd, 0, sizeof (pfd));
     pfd.fd = slirp->db_chime;
