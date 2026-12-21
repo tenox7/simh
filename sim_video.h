@@ -271,7 +271,7 @@ extern int (*vid_display_kb_event_process)(SIM_KEY_EVENT *kev);
 }
 #endif
 
-#if defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL)
+#if defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL) && !defined(__EMSCRIPTEN__)
 #include <SDL.h>
 #endif /* HAVE_LIBSDL */
 

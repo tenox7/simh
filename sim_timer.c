@@ -855,6 +855,10 @@ RTC *rtc = &rtcs[tmr];
 return sim_rtcn_calb (rtc->hz, tmr);
 }
 
+#if defined(__EMSCRIPTEN__)
+extern void sim_web_yield (void);
+#endif
+
 int32 sim_rtcn_calb (uint32 ticksper, int32 tmr)
 {
 uint32 new_rtime, delta_rtime, last_idle_pct, catchup_ticks_curr;
@@ -863,6 +867,10 @@ double new_gtime;
 int32 new_currd;
 int32 itmr;
 RTC *rtc;
+
+#if defined(__EMSCRIPTEN__)
+sim_web_yield ();                                       /* each clock tick: the browser's turn, */
+#endif                                                  /* even when the guest polls no console */
 
 if (tmr == SIM_INTERNAL_CLK)
     tmr = SIM_NTIMERS;

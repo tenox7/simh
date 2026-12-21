@@ -3778,7 +3778,7 @@ EM_JS(void, sim_web_putc, (int c), {
 
 static uint32 sim_web_last_yield;
 
-static void sim_web_yield (void)
+void sim_web_yield (void)
 {
 uint32 now = sim_os_msec ();
 

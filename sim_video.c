@@ -27,7 +27,7 @@
    11-Jun-2013  MB      First version
 */
 
-#if defined(HAVE_LIBPNG) && defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL)
+#if defined(HAVE_LIBPNG) && defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL) && !defined(__EMSCRIPTEN__)
 #include <png.h>
 #endif
 #include "sim_video.h"
@@ -91,7 +91,9 @@ t_stat vid_show (FILE* st, DEVICE *dptr,  UNIT* uptr, int32 val, CONST char* des
 return vid_show_video (st, uptr, val, desc);
 }
 
-#if defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL)
+/* Emscripten (web/build.sh) defines HAVE_LIBSDL, because the devices test it to
+   have a display; the display is then the canvas part below, not SDL. */
+#if defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL) && !defined(__EMSCRIPTEN__)
 
 static const char *vid_dname (DEVICE *dev)
 {
@@ -2862,6 +2864,267 @@ if (SDL_SemWait (vid_mouse_events.sem) == 0) {
 return ok;
 }
 #endif /* defined(USE_SIM_MCP) */
+
+#elif defined(USE_SIM_VIDEO) && defined(__EMSCRIPTEN__)
+
+/* Emscripten: SIMH in a web browser (web/README.md).  The video window is a
+   <canvas> of the page.  The page queues keys (SIM_KEY codes, with their
+   state) and mouse events (pointer lock: relative motion); vid_refresh
+   copies the lines that changed to the canvas.  Pixels are RGBA bytes, as
+   a canvas ImageData has them. */
+
+#include <emscripten.h>
+
+extern void sim_web_yield (void);
+
+static DEVICE *vid_dev;
+static uint32 *vid_fb = NULL;
+static int32 vid_width, vid_height;
+static int32 vid_dirty_y0, vid_dirty_y1;                /* lines to copy */
+
+EM_JS(void, web_vid_open, (int w, int h, int captured), {
+    if (Module.simhVideoOpen) Module.simhVideoOpen(w, h, captured);
+});
+EM_JS(void, web_vid_close, (void), {
+    if (Module.simhVideoClose) Module.simhVideoClose();
+});
+EM_JS(void, web_vid_draw, (unsigned char *fb, int w, int y0, int y1), {
+    if (Module.simhVideoDraw)
+        Module.simhVideoDraw(HEAPU8.subarray(fb + y0 * w * 4, fb + y1 * w * 4), w, y0, y1);
+});
+EM_JS(int, web_vid_key, (void), {
+    return Module.simhVideoKey ? Module.simhVideoKey() : -1;
+});
+EM_JS(int, web_vid_mouse, (int *m), {
+    var e = Module.simhVideoMouse ? Module.simhVideoMouse() : null;
+    if (!e) return 0;
+    HEAP32[(m >> 2) + 0] = e[0];                        /* x motion */
+    HEAP32[(m >> 2) + 1] = e[1];                        /* y motion */
+    HEAP32[(m >> 2) + 2] = e[2];                        /* buttons: 1 left, 2 middle, 4 right */
+    return 1;
+});
+EM_JS(void, web_vid_beep, (void), {
+    if (Module.simhVideoBeep) Module.simhVideoBeep();
+});
+
+t_stat vid_open (DEVICE *dptr, const char *title, uint32 width, uint32 height, int flags)
+{
+if (vid_active)
+    return SCPE_ALATT;
+vid_fb = (uint32 *)calloc (width * height, sizeof (uint32));
+if (vid_fb == NULL)
+    return SCPE_MEM;
+vid_dev = dptr;
+vid_width = width;
+vid_height = height;
+vid_dirty_y0 = height;
+vid_dirty_y1 = 0;
+vid_cursor_x = width / 2;
+vid_cursor_y = height / 2;
+vid_active = 1;
+web_vid_open (width, height, (flags & SIM_VID_INPUTCAPTURED) != 0);
+return SCPE_OK;
+}
+
+t_stat vid_close (void)
+{
+if (!vid_active)
+    return SCPE_OK;
+web_vid_close ();
+free (vid_fb);
+vid_fb = NULL;
+vid_active = 0;
+return SCPE_OK;
+}
+
+t_stat vid_close_all (void)
+{
+return vid_close ();
+}
+
+t_stat vid_poll_kb (SIM_KEY_EVENT *ev)
+{
+int k;
+
+sim_web_yield ();                                       /* the display polls often */
+if (!vid_active)
+    return SCPE_EOF;
+k = web_vid_key ();
+if (k < 0)
+    return SCPE_EOF;
+ev->key = k & 0xFFFF;
+ev->state = (k >> 16) & 3;
+ev->dev = vid_dev;
+ev->vptr = NULL;
+return SCPE_OK;
+}
+
+t_stat vid_poll_mouse (SIM_MOUSE_EVENT *ev)
+{
+int m[3];
+
+if (!vid_active || !web_vid_mouse (m))
+    return SCPE_EOF;
+ev->x_rel = m[0];
+ev->y_rel = m[1];
+vid_cursor_x += m[0];
+vid_cursor_y += m[1];
+if (vid_cursor_x < 0) vid_cursor_x = 0;
+if (vid_cursor_x >= vid_width) vid_cursor_x = vid_width - 1;
+if (vid_cursor_y < 0) vid_cursor_y = 0;
+if (vid_cursor_y >= vid_height) vid_cursor_y = vid_height - 1;
+ev->x_pos = vid_cursor_x;
+ev->y_pos = vid_cursor_y;
+vid_mouse_b1 = ev->b1_state = (m[2] & 1) != 0;
+vid_mouse_b2 = ev->b2_state = (m[2] & 2) != 0;
+vid_mouse_b3 = ev->b3_state = (m[2] & 4) != 0;
+ev->dev = vid_dev;
+ev->vptr = NULL;
+return SCPE_OK;
+}
+
+uint32 vid_map_rgb (uint8 r, uint8 g, uint8 b)
+{
+return 0xFF000000u | ((uint32)b << 16) | ((uint32)g << 8) | r;   /* RGBA bytes */
+}
+
+void vid_draw (int32 x, int32 y, int32 w, int32 h, uint32 *buf)
+{
+int32 row;
+
+if (!vid_active || (x < 0) || (y < 0) || (x + w > vid_width) || (y + h > vid_height))
+    return;
+for (row = 0; row < h; row++)
+    memcpy (vid_fb + (y + row) * vid_width + x, buf + row * w, w * sizeof (uint32));
+if (y < vid_dirty_y0)
+    vid_dirty_y0 = y;
+if (y + h > vid_dirty_y1)
+    vid_dirty_y1 = y + h;
+}
+
+t_stat vid_set_cursor (t_bool visible, uint32 width, uint32 height, uint8 *data, uint8 *mask, uint32 hot_x, uint32 hot_y)
+{
+return SCPE_OK;                                         /* the guest draws it (input captured) */
+}
+
+void vid_set_cursor_position (int32 x, int32 y)
+{
+vid_cursor_x = x;
+vid_cursor_y = y;
+}
+
+void vid_refresh (void)
+{
+if (!vid_active || (vid_dirty_y1 <= vid_dirty_y0))
+    return;
+web_vid_draw ((unsigned char *)vid_fb, vid_width, vid_dirty_y0, vid_dirty_y1);
+vid_dirty_y0 = vid_height;
+vid_dirty_y1 = 0;
+}
+
+void vid_beep (void)
+{
+web_vid_beep ();
+}
+
+const char *vid_version (void)
+{
+return "Emscripten canvas";
+}
+
+t_stat vid_set_release_key (FILE* st, UNIT* uptr, int32 val, CONST void* desc)
+{
+return SCPE_NOFNC;
+}
+
+t_stat vid_show_release_key (FILE* st, UNIT* uptr, int32 val, CONST void* desc)
+{
+fprintf (st, "ReleaseKey=Esc (the browser ends the pointer lock)");
+return SCPE_OK;
+}
+
+t_stat vid_show_video (FILE* st, UNIT* uptr, int32 val, CONST void* desc)
+{
+fprintf (st, "video: %s, %dx%d canvas\n", vid_version (), (int)vid_width, (int)vid_height);
+return SCPE_OK;
+}
+
+t_stat vid_screenshot (const char *filename)
+{
+sim_printf ("no screenshots in the browser: use the browser's own\n");
+return SCPE_NOFNC|SCPE_NOMESSAGE;
+}
+
+t_bool vid_is_fullscreen (void)
+{
+return FALSE;
+}
+
+t_stat vid_set_fullscreen (t_bool flag)
+{
+return SCPE_OK;
+}
+
+t_stat vid_open_window (VID_DISPLAY **vptr, DEVICE *dptr, const char *title, uint32 width, uint32 height, int flags)
+{
+*vptr = NULL;
+return vid_open (dptr, title, width, height, flags);
+}
+
+t_stat vid_close_window (VID_DISPLAY *vptr)
+{
+return vid_close ();
+}
+
+uint32 vid_map_rgb_window (VID_DISPLAY *vptr, uint8 r, uint8 g, uint8 b)
+{
+return vid_map_rgb (r, g, b);
+}
+
+void vid_draw_window (VID_DISPLAY *vptr, int32 x, int32 y, int32 w, int32 h, uint32 *buf)
+{
+vid_draw (x, y, w, h, buf);
+}
+
+void vid_refresh_window (VID_DISPLAY *vptr)
+{
+vid_refresh ();
+}
+
+t_stat vid_set_cursor_window (VID_DISPLAY *vptr, t_bool visible, uint32 width, uint32 height, uint8 *data, uint8 *mask, uint32 hot_x, uint32 hot_y)
+{
+return SCPE_OK;
+}
+
+t_bool vid_is_fullscreen_window (VID_DISPLAY *vptr)
+{
+return FALSE;
+}
+
+t_stat vid_set_fullscreen_window (VID_DISPLAY *vptr, t_bool flag)
+{
+return SCPE_OK;
+}
+
+void vid_set_cursor_position_window (VID_DISPLAY *vptr, int32 x, int32 y)
+{
+vid_set_cursor_position (x, y);
+}
+
+void vid_set_window_size (VID_DISPLAY *vptr, int32 w, int32 h)
+{
+return;
+}
+
+void vid_render_set_logical_size (VID_DISPLAY *vptr, int32 w, int32 h)
+{
+return;
+}
+
+const char *vid_key_name (uint32 key)
+{
+return "";
+}
 
 #else /* !(defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL)) */
 #if defined(USE_SIM_MCP)
