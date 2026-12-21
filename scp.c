@@ -10431,7 +10431,18 @@ char *read_line_p (const char *prompt, char *cptr, int32 size, FILE *stream)
 {
 char *tptr;
 
-#if defined(HAVE_EDITLINE)
+#if defined(__EMSCRIPTEN__)
+if (prompt) {                                           /* interactive? */
+    printf ("%s", prompt);                              /* display prompt */
+    fflush (stdout);
+    }
+if (stream == stdin) {                                  /* typed on the page */
+    extern char *sim_web_read_line (char *cptr, int32 size);
+    cptr = sim_web_read_line (cptr, size);
+    }
+else
+    cptr = fgets (cptr, size, stream);                  /* get cmd line */
+#elif defined(HAVE_EDITLINE)
 if (prompt) {                                           /* interactive? */
     char *tmpc = readline (prompt);                     /* get cmd line */
     if (tmpc == NULL)                                   /* bad result? */

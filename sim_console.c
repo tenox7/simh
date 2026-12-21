@@ -3756,6 +3756,134 @@ if (ch != 0177) {
 return SCPE_OK;
 }
 
+#elif defined (__EMSCRIPTEN__)
+
+/* Emscripten: SIMH in a web browser (web/README.md).  The page is the
+   console: keys come from a JavaScript queue (Module.simhGetc) and output
+   goes to Module.simhPutc.  The simulator gives the browser a turn every
+   40 ms of wall time (sim_web_yield), so the page stays alive while the
+   guest is busy; an idle guest sleeps in sim_os_ms_sleep instead. */
+
+#include <emscripten.h>
+
+EM_JS(int, sim_web_getc, (void), {
+    return Module.simhGetc ? Module.simhGetc() : -1;
+});
+EM_JS(int, sim_web_kbhit, (void), {
+    return Module.simhKbhit ? Module.simhKbhit() : 0;
+});
+EM_JS(void, sim_web_putc, (int c), {
+    if (Module.simhPutc) Module.simhPutc(c);
+});
+
+static uint32 sim_web_last_yield;
+
+static void sim_web_yield (void)
+{
+uint32 now = sim_os_msec ();
+
+if ((now - sim_web_last_yield) >= 40) {
+    emscripten_sleep (0);
+    sim_web_last_yield = sim_os_msec ();
+    }
+}
+
+static t_stat sim_os_ttinit (void)
+{
+setvbuf (stdout, NULL, _IONBF, 0);                      /* the page shows */
+setvbuf (stderr, NULL, _IONBF, 0);                      /* each byte */
+return SCPE_OK;
+}
+
+static t_stat sim_os_ttrun (void)
+{
+return SCPE_OK;
+}
+
+static t_stat sim_os_ttcmd (void)
+{
+return SCPE_OK;
+}
+
+static t_stat sim_os_ttclose (void)
+{
+return SCPE_OK;
+}
+
+static t_bool sim_os_fd_isatty (int fd)
+{
+return TRUE;
+}
+
+static t_stat sim_os_poll_kbd (void)
+{
+int c;
+
+sim_web_yield ();
+c = sim_web_getc ();
+if (c < 0)
+    return SCPE_OK;
+if (sim_brk_char && (c == sim_brk_char))
+    return SCPE_BREAK;
+if (sim_int_char && (c == sim_int_char))
+    return SCPE_STOP;
+return (c | SCPE_KFLAG);
+}
+
+static t_bool sim_os_poll_kbd_ready (int ms_timeout)
+{
+uint32 start = sim_os_msec ();
+
+while (!sim_web_kbhit ()) {
+    if ((int32)(sim_os_msec () - start) >= ms_timeout)
+        return FALSE;
+    emscripten_sleep (10);
+    }
+return TRUE;
+}
+
+static t_stat sim_os_putchar (int32 out)
+{
+sim_web_putc (out & 0xFF);
+return SCPE_OK;
+}
+
+/* A command line (the sim> prompt), typed on the page */
+
+char *sim_web_read_line (char *cptr, int32 size)
+{
+int32 n = 0;
+int c;
+
+while (1) {
+    c = sim_web_getc ();
+    if (c < 0) {
+        emscripten_sleep (20);
+        continue;
+        }
+    if ((c == '\r') || (c == '\n')) {
+        sim_web_putc ('\r');
+        sim_web_putc ('\n');
+        break;
+        }
+    if ((c == 0x7F) || (c == '\b')) {                   /* erase */
+        if (n > 0) {
+            n--;
+            sim_web_putc ('\b');
+            sim_web_putc (' ');
+            sim_web_putc ('\b');
+            }
+        continue;
+        }
+    if ((c < ' ') || (c > '~') || (n >= (size - 1)))
+        continue;
+    cptr[n++] = (char)c;
+    sim_web_putc (c);
+    }
+cptr[n] = '\0';
+return cptr;
+}
+
 #elif defined (BSDTTY)
 
 #include <sgtty.h>

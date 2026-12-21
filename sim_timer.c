@@ -564,9 +564,17 @@ msec = (((uint32) cur.tv_sec) * 1000) + (((uint32) cur.tv_usec) / 1000);
 return msec;
 }
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
+
 void sim_os_sleep (unsigned int sec)
 {
+#if defined(__EMSCRIPTEN__)
+emscripten_sleep (sec * 1000);                          /* the browser runs */
+#else
 sleep (sec);
+#endif
 }
 
 uint32 sim_os_ms_sleep_init (void)
@@ -597,9 +605,13 @@ uint32 sim_os_ms_sleep (unsigned int milliseconds)
 uint32 stime = sim_os_msec ();
 struct timespec treq;
 
+#if defined(__EMSCRIPTEN__)
+emscripten_sleep (milliseconds);                        /* the browser runs */
+#else
 treq.tv_sec = milliseconds / MILLIS_PER_SEC;
 treq.tv_nsec = (milliseconds % MILLIS_PER_SEC) * NANOS_PER_MILLI;
 (void) nanosleep (&treq, NULL);
+#endif
 return sim_os_msec () - stime;
 }
 
