@@ -225,6 +225,9 @@ switch (rg) {
         break;
 
     case 1:                                             /* status/clock A */
+        if ((ctx->port[PORT_A].cmd & CMD_ERX) &&        /* receiver on, holding nothing? */
+            ((ctx->port[PORT_A].sts & STS_RXR) == 0))
+            ua2681_update_rxi (ctx);                    /* take a pending char now */
         data = ctx->port[PORT_A].sts;
         break;
 
@@ -253,6 +256,9 @@ switch (rg) {
         break;
 
     case 9:                                             /* status/clock B */
+        if ((ctx->port[PORT_B].cmd & CMD_ERX) &&        /* receiver on, holding nothing? */
+            ((ctx->port[PORT_B].sts & STS_RXR) == 0))
+            ua2681_update_rxi (ctx);                    /* take a pending char now */
         data = ctx->port[PORT_B].sts;
         break;
 

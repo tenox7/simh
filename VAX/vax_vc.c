@@ -196,6 +196,7 @@ BITFIELD vc_ic_mode_bits[] = {
 #define CUR_F            (vc_csr & CSR_FNC)             /* cursor function (0->AND, 1->OR) */
 
 #define VSYNC_TIME      8000                            /* vertical sync interval */
+#define VBLANK_TIME     5000                            /* min instr between VB toggles */
 
 #define IOLN_QVSS       0100
 
@@ -232,6 +233,7 @@ uint32 *vc_lines = NULL;                                /* Video Display Lines *
 uint8 vc_cur[256];                                      /* Cursor image */
 uint32 vc_palette[2];                                   /* Monochrome palette */
 t_bool vc_active = FALSE;
+uint32 vc_vb_time = 0;                                  /* instr time of last VB toggle */
 
 t_stat vc_rd (int32 *data, int32 PA, int32 access);
 t_stat vc_wr (int32 data, int32 PA, int32 access);
@@ -437,6 +439,10 @@ switch (rg) {
         break;
 
     case 4:                                             /* CRTC addr ptr */
+        if ((uint32)(sim_grtime () - vc_vb_time) >= VBLANK_TIME) { /* no vc_svc for a frame? */
+            vc_crtc_p = (vc_crtc_p ^ CRTCP_VB) | CRTCP_LPF; /* (ROM selftest polls this) */
+            vc_vb_time = sim_grtime ();
+            }
         *data = vc_crtc_p;
         sim_debug (DBG_CRTC, &vc_dev, "CRTC-Addr Read: %d - %s\n", vc_crtc_p, vc_crtc_regnames[vc_crtc_p & CRTCP_REG]);
         break;
@@ -878,6 +884,7 @@ int32 xpos, ypos, dx, dy;
 uint8 *cur;
 
 vc_crtc_p = vc_crtc_p ^ CRTCP_VB;                       /* Toggle VBI */
+vc_vb_time = sim_grtime ();
 vc_crtc_p = vc_crtc_p | CRTCP_LPF;                      /* Light pen full */
 
 if (vc_cur_v != CUR_V) {                                /* visibility changed? */
