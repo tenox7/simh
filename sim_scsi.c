@@ -52,6 +52,7 @@
 #define CMD_RELEASE     0x17                            /* release unit */
 #define CMD_REWIND      0x01                            /* rewind */
 #define CMD_SNDDIAG     0x1D                            /* send diagnostic */
+#define CMD_RCVDIAG     0x1C                            /* receive diagnostic results */
 #define CMD_SPACE       0x11                            /* space */
 #define CMD_WRFMARK     0x10                            /* write filemarks */
 
@@ -400,7 +401,7 @@ if ((bus->lun != 0) || (uptr->flags & UNIT_DIS)) {
 //    scsi_status (bus, STS_CHK, KEY_ILLREQ, ASC_INVCOM);
     }
 else {
-    bus->buf[bus->buf_b++] = (dev->pqual << 5) | dev->devtype;   /* device class */
+    bus->buf[bus->buf_b++] = dev->devtype;              /* device class */
 #if 0
     if (data[0] & 0x01) {                               /* vital product data */
 
@@ -427,23 +428,27 @@ else {
                 }
         }
 #endif
-    if (dev->removeable)
-        bus->buf[bus->buf_b++] = 0x80;                  /* removable */
+    if (dev->removeable)                                /* pqual: SCSI-1 device type qualifier */
+        bus->buf[bus->buf_b++] = 0x80 | dev->pqual;     /* removable */
     else
-        bus->buf[bus->buf_b++] = 0;                     /* fixed */
+        bus->buf[bus->buf_b++] = dev->pqual;            /* fixed */
     bus->buf[bus->buf_b++] = dev->scsiver;              /* versions */
     bus->buf[bus->buf_b++] = dev->scsiver;              /* response data format */
-    bus->buf[bus->buf_b++] = 31;                        /* additional length */
-    bus->buf[bus->buf_b++] = 0;                         /* reserved */
-    bus->buf[bus->buf_b++] = 0;                         /* reserved */
-    bus->buf[bus->buf_b++] = 0;
+    if (dev->pqual)                                     /* early DEC tapes (TZK50, TZ30): */
+        bus->buf[bus->buf_b++] = 0;                     /* 5 bytes, no names. The KA42 ROM */
+    else {                                              /* boots a tape only then */
+        bus->buf[bus->buf_b++] = 31;                    /* additional length */
+        bus->buf[bus->buf_b++] = 0;                     /* reserved */
+        bus->buf[bus->buf_b++] = 0;                     /* reserved */
+        bus->buf[bus->buf_b++] = 0;
 
-    sprintf ((char *)&bus->buf[bus->buf_b], "%-8s", dev->manufacturer);
-    bus->buf_b += 8;
-    sprintf ((char *)&bus->buf[bus->buf_b], "%-16s", dev->product);
-    bus->buf_b += 16;
-    sprintf ((char *)&bus->buf[bus->buf_b], "%-4s", dev->rev);
-    bus->buf_b += 4;
+        sprintf ((char *)&bus->buf[bus->buf_b], "%-8s", dev->manufacturer);
+        bus->buf_b += 8;
+        sprintf ((char *)&bus->buf[bus->buf_b], "%-16s", dev->product);
+        bus->buf_b += 16;
+        sprintf ((char *)&bus->buf[bus->buf_b], "%-4s", dev->rev);
+        bus->buf_b += 4;
+        }
     }
 
 scsi_check_alloc (bus, data[4]);                        /* check allocation */
@@ -1131,13 +1136,33 @@ else
     scsi_status (bus, STS_CHK, KEY_ILLREQ, ASC_INVCDB);
 }
 
+/* Command - Receive Diagnostic Results, tape version
+
+   The TZK50 and TZ30 send 6 bytes. Ultrix reads byte 1 (firmware
+   revision, 45 or later), byte 2 (controller selftest) and byte 5
+   (drive selftest); 0 is passed. Without them it takes the drive
+   as offline. */
+
+void scsi_rcv_diag_tape (SCSI_BUS *bus, uint8 *data, uint32 len)
+{
+scsi_debug_cmd (bus, "Receive Diagnostic Results\n");
+
+memset (&bus->buf[bus->buf_b], 0, 6);
+bus->buf[bus->buf_b + 1] = 0x40;                        /* firmware revision */
+bus->buf_b += 6;
+scsi_check_alloc (bus, GETW (data, 3));                 /* check allocation */
+scsi_set_phase (bus, SCSI_DATI);                        /* data in phase next */
+scsi_set_req (bus);                                     /* request to send data */
+}
+
 /* Command - Space */
 
 void scsi_space (SCSI_BUS *bus, uint8 *data, uint32 len)
 {
 UNIT *uptr = bus->dev[bus->target];
-uint32 code, skipped;
+uint32 code, skipped = 0;
 t_seccnt sects;
+t_bool rev = FALSE;
 t_stat r = 0;
 
 code = data[1] & 0x7;
@@ -1150,6 +1175,7 @@ switch (code) {
     case 0:                                             /* blocks */
         if (sects & 0x800000) {                         /* reverse */
             sects = 0x1000000 - sects;
+            rev = TRUE;
             r = sim_tape_sprecsr (uptr, sects, &skipped);
             }
         else                                            /* forwards */
@@ -1159,6 +1185,7 @@ switch (code) {
     case 1:                                             /* filemarks */
         if (sects & 0x800000) {                         /* reverse */
             sects = 0x1000000 - sects;
+            rev = TRUE;
             r = sim_tape_spfiler (uptr, sects, &skipped);
             }
         else                                            /* forwards */
@@ -1167,6 +1194,11 @@ switch (code) {
         }
 
 scsi_tape_status (bus, r);
+if ((r != MTSE_OK) && (skipped <= sects)) {             /* stopped early: */
+    bus->sense_info = sects - skipped;                  /* residue, as a real drive */
+    if (rev)                                            /* (the KA42 ROM tape boot */
+        bus->sense_info = 0 - bus->sense_info;          /* counts blocks with it) */
+    }
 bus->buf[bus->buf_b++] = bus->status;                   /* status code */
 scsi_set_phase (bus, SCSI_STS);                         /* status phase next */
 scsi_set_req (bus);                                     /* request to send data */
@@ -1376,6 +1408,10 @@ switch (data[0]) {
 
     case CMD_SNDDIAG:                                   /* mandatory */
         scsi_send_diag (bus, data, len);
+        break;
+
+    case CMD_RCVDIAG:                                   /* optional */
+        scsi_rcv_diag_tape (bus, data, len);
         break;
 
     case CMD_SPACE:                                     /* mandatory */

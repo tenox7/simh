@@ -78,7 +78,7 @@
 
 struct scsi_dev_t {
     uint8 devtype;                                      /* device type */
-    uint8 pqual;                                        /* peripheral qualifier */
+    uint8 pqual;                                        /* SCSI-1 device type qualifier */
     uint32 scsiver;                                     /* SCSI version */
     t_bool removeable;                                  /* removable flag */
     uint32 block_size;                                  /* device block size */
